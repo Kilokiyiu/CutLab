@@ -24,6 +24,24 @@ public sealed class ConflictStrategyOption
     ];
 }
 
+public sealed class MissingCutItemViewModel
+{
+    public MissingCutItemViewModel(string cutLabel, string issueType, string description)
+    {
+        CutLabel = cutLabel;
+        IssueType = issueType;
+        Description = description;
+    }
+
+    public string CutLabel { get; }
+
+    public string IssueType { get; }
+
+    public string Description { get; }
+
+    public string Summary => $"{CutLabel} · {IssueType}";
+}
+
 public sealed class OperationHistoryItemViewModel
 {
     public OperationHistoryItemViewModel(

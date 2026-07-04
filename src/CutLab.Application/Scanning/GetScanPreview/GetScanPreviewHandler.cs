@@ -4,7 +4,10 @@ using CutLab.Application.Common;
 using CutLab.Domain.Common;
 using CutLab.Domain.Scanning;
 
-public sealed record GetScanPreviewQuery(Guid SessionId, string? VersionTagFilter = null);
+public sealed record GetScanPreviewQuery(
+    Guid SessionId,
+    string? VersionTagFilter = null,
+    IReadOnlyList<int>? MissingCutNumbers = null);
 
 public sealed record ScanPreviewDto(
     Guid SessionId,
@@ -35,7 +38,8 @@ public sealed class GetScanPreviewHandler
         }
 
         var filteredSession = ScanAssetFilter.CreateFilteredView(session, query.VersionTagFilter);
-        var items = ScanInventoryBuilder.Build(filteredSession);
+        var missingCuts = query.MissingCutNumbers?.ToHashSet();
+        var items = ScanInventoryBuilder.Build(filteredSession, missingCuts);
         var renameItems = RenamePlanBuilder.Build(filteredSession);
 
         return Result.Success(new ScanPreviewDto(

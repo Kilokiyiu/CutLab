@@ -1,3 +1,5 @@
+namespace CutLab.Application.Tests;
+
 using CutLab.Application.Operations.InsertCut;
 using CutLab.Application.Projects.CreateProject;
 using CutLab.Application.Scanning.ScanFolder;
@@ -7,12 +9,10 @@ using CutLab.Infrastructure.Naming;
 using CutLab.Infrastructure.Persistence;
 using CutLab.Infrastructure.Recognition;
 
-namespace CutLab.Application.Tests;
-
 public class InsertCutHandlerTests
 {
     [Fact]
-    public async Task HandleAsync_ShouldRenameUnrecognizedFilesToInsertCut()
+    public async Task HandleAsync_ShouldShiftLaterCutsAndAssignUnrecognizedToInsertCut()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "CutLabTests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -57,18 +57,32 @@ public class InsertCutHandlerTests
                 naming,
                 unitOfWork);
 
+            var preview = await handler.HandleAsync(new InsertCutCommand(
+                projectId,
+                scanResult.Value!.SessionId,
+                AfterCut: 1,
+                AssetType.Keyframe,
+                UnrecognizedOnly: true,
+                DryRun: true));
+
+            Assert.True(preview.IsSuccess);
+            Assert.Equal(2, preview.Value!.InsertCutNumber.Cut);
+            Assert.Contains(preview.Value.PreviewItems, item => item.IsPlaceholder && item.ParsedCut?.Cut == 2);
+            Assert.Contains(preview.Value.PreviewItems, item => item.SourcePath.Value.EndsWith("EP01_S02_C001_原画.png"));
+
             var result = await handler.HandleAsync(new InsertCutCommand(
                 projectId,
                 scanResult.Value!.SessionId,
-                AfterCut: 3,
+                AfterCut: 1,
                 AssetType.Keyframe,
                 UnrecognizedOnly: true,
                 DryRun: false));
 
             Assert.True(result.IsSuccess);
-            Assert.Equal("b", result.Value!.InsertCutNumber.InsertSuffix);
-            Assert.Equal(1, result.Value.RenamedCount);
-            Assert.True(File.Exists(Path.Combine(tempDir, "EP01_S02_C003b_原画.png")));
+            Assert.Equal(2, result.Value!.InsertCutNumber.Cut);
+            Assert.Equal(2, result.Value.RenamedCount);
+            Assert.True(File.Exists(Path.Combine(tempDir, "EP01_S02_C002_原画.png")));
+            Assert.True(File.Exists(Path.Combine(tempDir, "EP01_S02_C004_原画.png")));
             Assert.False(File.Exists(Path.Combine(tempDir, "new-cut.png")));
         }
         finally

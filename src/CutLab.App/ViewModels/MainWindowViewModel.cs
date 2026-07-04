@@ -34,6 +34,7 @@ using CutLab.Application.Scanning.ScanFolder;
 using CutLab.Domain.Projects;
 using CutLab.Domain.Operations;
 using CutLab.Domain.ValueObjects;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -65,11 +66,13 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly DeleteProjectHandler _deleteProjectHandler;
     private readonly ListOperationHistoryHandler _listOperationHistoryHandler;
     private readonly IPreviewVideoGenerator _previewVideoGenerator;
+    private readonly ICutDrawingStore _cutDrawingStore;
     private readonly IUserPreferencesStore _userPreferencesStore;
 
     private ProjectId? _currentProjectId;
     private Guid? _currentSessionId;
     private bool _suppressProjectSelectionChange;
+    private readonly HashSet<int> _missingCutNumbers = [];
 
     public MainWindowViewModel(
         IFileDialogService fileDialogService,
@@ -97,6 +100,7 @@ public partial class MainWindowViewModel : ViewModelBase
         DeleteProjectHandler deleteProjectHandler,
         ListOperationHistoryHandler listOperationHistoryHandler,
         IPreviewVideoGenerator previewVideoGenerator,
+        ICutDrawingStore cutDrawingStore,
         IUserPreferencesStore userPreferencesStore)
     {
         _fileDialogService = fileDialogService;
@@ -124,6 +128,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _deleteProjectHandler = deleteProjectHandler;
         _listOperationHistoryHandler = listOperationHistoryHandler;
         _previewVideoGenerator = previewVideoGenerator;
+        _cutDrawingStore = cutDrawingStore;
         _userPreferencesStore = userPreferencesStore;
 
         var columnPreferences = _userPreferencesStore.Load();
@@ -140,6 +145,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RecentProjects = [];
         CutGallery = [];
         OperationHistoryItems = [];
+        MissingCutItems = [];
         _ = InitializeAsync();
     }
 
@@ -223,6 +229,8 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     private Bitmap? _previewImage;
 
+    partial void OnPreviewImageChanged(Bitmap? value) => OnPropertyChanged(nameof(HasPreviewImage));
+
     [ObservableProperty]
     private string _previewCaption = "选择左侧列表中的文件以预览。";
 
@@ -291,6 +299,10 @@ public partial class MainWindowViewModel : ViewModelBase
     public ObservableCollection<CutGalleryItemViewModel> CutGallery { get; }
 
     public ObservableCollection<OperationHistoryItemViewModel> OperationHistoryItems { get; }
+
+    public ObservableCollection<MissingCutItemViewModel> MissingCutItems { get; }
+
+    public bool HasMissingCutItems => MissingCutItems.Count > 0;
 
     public string ShotListTitle =>
         PreviewItems.Count == 0
@@ -816,20 +828,33 @@ public partial class MainWindowViewModel : ViewModelBase
                 return preview.Error ?? "插卡预览失败。";
             }
 
-            PreviewItems.Clear();
-            foreach (var item in preview.Value.Items)
+            ApplyPreviewInventory(preview.Value.PreviewItems);
+
+            if (DryRunOnly)
             {
-                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
+                return $"插卡预览：新建 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
             }
 
             if (preview.Value.ReadyCount == 0)
             {
-                return $"插卡 {preview.Value.InsertCutNumber}：没有可重命名的文件。";
-            }
+                var registerOnly = await _insertCutHandler.HandleAsync(
+                    new InsertCutCommand(
+                        _currentProjectId.Value,
+                        _currentSessionId.Value,
+                        InsertAfterCut,
+                        InsertAssetType,
+                        InsertUnrecognizedOnly,
+                        DryRun: false,
+                        ConflictStrategy: CurrentConflictStrategy),
+                    progress);
 
-            if (DryRunOnly)
-            {
-                return $"插卡预览：{preview.Value.InsertCutNumber}，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
+                if (registerOnly.IsFailure || registerOnly.Value is null)
+                {
+                    return registerOnly.Error ?? "插卡失败。";
+                }
+
+                ApplyPreviewInventory(registerOnly.Value.PreviewItems);
+                return $"已新建镜位 {registerOnly.Value.InsertCutNumber}，后续 {registerOnly.Value.ShiftedCount} 镜已后移。请将素材放入源文件夹后重新扫描。";
             }
 
             var result = await _insertCutHandler.HandleAsync(
@@ -849,7 +874,7 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             await RescanAsync();
-            return $"插卡 {result.Value.InsertCutNumber} 完成：重命名 {result.Value.RenamedCount} 个文件。";
+            return $"插卡 {result.Value.InsertCutNumber} 完成：后移 {result.Value.ShiftedCount} 镜，重命名 {result.Value.RenamedCount} 个文件。";
         });
     }
 
@@ -1042,7 +1067,17 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDetectMissingCuts))]
     private async Task DetectMissingCutsAsync()
     {
-        await LoadMissingCutsAsync(showFailureAsStatus: true);
+        try
+        {
+            IsBusy = true;
+            StatusMessage = "正在检测缺卡...";
+            await LoadMissingCutsAsync(showFailureAsStatus: true);
+        }
+        finally
+        {
+            IsBusy = false;
+            NotifyCommandsChanged();
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanExportMissingCuts))]
@@ -1350,6 +1385,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task RescanAsync()
     {
+        StopSequencePlaybackInternal();
+
         if (_currentProjectId is null)
         {
             return;
@@ -1466,21 +1503,28 @@ public partial class MainWindowViewModel : ViewModelBase
 
         var preview = await _getScanPreviewHandler.HandleAsync(new GetScanPreviewQuery(
             _currentSessionId.Value,
-            GetActiveVersionFilter()));
+            GetActiveVersionFilter(),
+            _missingCutNumbers.Count > 0 ? _missingCutNumbers.ToList() : null));
         if (preview.IsFailure || preview.Value is null)
         {
             StatusMessage = preview.Error ?? "预览加载失败。";
             return;
         }
 
+        ApplyPreviewInventory(preview.Value.Items);
+    }
+
+    private void ApplyPreviewInventory(IReadOnlyList<ScanInventoryItem> items)
+    {
         PreviewItems.Clear();
-        foreach (var item in preview.Value.Items)
+        foreach (var item in items)
         {
             PreviewItems.Add(PreviewRowViewModel.FromInventory(item));
         }
 
         RebuildCutGallery();
         SelectedPreviewRow = PreviewItems.FirstOrDefault();
+        OnPropertyChanged(nameof(HasMissingCutItems));
     }
 
     private void RebuildCutGallery()
@@ -1517,10 +1561,14 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task LoadMissingCutsAsync(bool showFailureAsStatus = false)
     {
+        MissingCutItems.Clear();
+        _missingCutNumbers.Clear();
+
         if (_currentProjectId is null || _currentSessionId is null)
         {
             MissingCutsSummary = string.Empty;
             FrameSequenceSummary = string.Empty;
+            OnPropertyChanged(nameof(HasMissingCutItems));
             return;
         }
 
@@ -1536,12 +1584,37 @@ public partial class MainWindowViewModel : ViewModelBase
             MissingCutsSummary = showFailureAsStatus
                 ? result.Error ?? "缺卡检测失败。"
                 : string.Empty;
+            OnPropertyChanged(nameof(HasMissingCutItems));
             return;
         }
+
+        foreach (var missing in result.Value.MissingCuts)
+        {
+            _missingCutNumbers.Add(missing.CutNumber.Cut);
+            MissingCutItems.Add(new MissingCutItemViewModel(
+                missing.CutNumber.ToString(),
+                "缺卡",
+                missing.Reason));
+        }
+
+        foreach (var missingInsert in result.Value.MissingInsertSuffixes)
+        {
+            MissingCutItems.Add(new MissingCutItemViewModel(
+                missingInsert.CutNumber.ToString(),
+                "缺插卡后缀",
+                missingInsert.Reason));
+        }
+
+        OnPropertyChanged(nameof(HasMissingCutItems));
 
         if (result.Value.MissingCuts.Count == 0 && result.Value.MissingInsertSuffixes.Count == 0)
         {
             MissingCutsSummary = $"C{result.Value.Scope.From.Cut:D3}-C{result.Value.Scope.To.Cut:D3} 范围内无缺卡。";
+            if (showFailureAsStatus)
+            {
+                await LoadRenamePreviewAsync();
+            }
+
             return;
         }
 
@@ -1555,11 +1628,17 @@ public partial class MainWindowViewModel : ViewModelBase
         if (result.Value.MissingInsertSuffixes.Count > 0)
         {
             var missingInserts = string.Join(", ", result.Value.MissingInsertSuffixes.Select(
-                missing => $"C{missing.CutNumber.Cut:D3}{missing.MissingSuffix}"));
+                item => item.CutNumber.ToString()));
             parts.Add($"缺插卡后缀 {result.Value.MissingInsertSuffixes.Count} 个：{missingInserts}");
         }
 
         MissingCutsSummary = string.Join("；", parts);
+
+        if (showFailureAsStatus)
+        {
+            StatusMessage = MissingCutsSummary;
+            await LoadRenamePreviewAsync();
+        }
     }
 
     private async Task LoadFrameSequenceAnalysisAsync(bool showFailureAsStatus = false)
@@ -1681,6 +1760,12 @@ public partial class MainWindowViewModel : ViewModelBase
         RefreshProjectsCommand.NotifyCanExecuteChanged();
         NewProjectCommand.NotifyCanExecuteChanged();
         UndoCommand.NotifyCanExecuteChanged();
+        ToggleDrawModeCommand.NotifyCanExecuteChanged();
+        ClearDrawingCommand.NotifyCanExecuteChanged();
+        UndoDrawingStrokeCommand.NotifyCanExecuteChanged();
+        ToggleSequencePlaybackCommand.NotifyCanExecuteChanged();
+        PreviousSequenceFrameCommand.NotifyCanExecuteChanged();
+        NextSequenceFrameCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedProjectChanged(ProjectListItemViewModel? value)
@@ -1695,12 +1780,23 @@ public partial class MainWindowViewModel : ViewModelBase
 
     partial void OnSelectedPreviewRowChanged(PreviewRowViewModel? value)
     {
+        if (!_suppressPreviewSelectionEvents && IsSequencePlaying)
+        {
+            StopSequencePlaybackInternal();
+        }
+
+        if (!_suppressPreviewSelectionEvents)
+        {
+            _ = LoadDrawingForCurrentCutAsync(value);
+        }
+
         PreviewImage?.Dispose();
         PreviewImage = null;
 
         if (value is null)
         {
             PreviewCaption = "选择左侧列表中的文件以预览。";
+            OnPropertyChanged(nameof(HasPreviewImage));
             return;
         }
 
@@ -1716,6 +1812,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (!value.IsImage || !File.Exists(value.FullPath))
         {
             PreviewCaption = $"{PreviewCaption}（非图片文件）";
+            OnPropertyChanged(nameof(HasPreviewImage));
             return;
         }
 
@@ -1727,6 +1824,9 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             PreviewCaption = $"{PreviewCaption}（无法加载预览）";
         }
+
+        OnPropertyChanged(nameof(HasPreviewImage));
+        ToggleDrawModeCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSourcePathChanged(string value)
@@ -1755,7 +1855,12 @@ public sealed class PreviewRowViewModel
         string source,
         string target,
         string status,
-        string message)
+        string message,
+        int? episode = null,
+        int? scene = null,
+        string? assetTypeLabel = null,
+        bool isPlaceholder = false,
+        bool isMissingCut = false)
     {
         CutId = cutId;
         ParsedCut = parsedCut;
@@ -1764,6 +1869,11 @@ public sealed class PreviewRowViewModel
         Target = target;
         Status = status;
         Message = message;
+        Episode = episode;
+        Scene = scene;
+        AssetTypeLabel = assetTypeLabel ?? "—";
+        IsPlaceholder = isPlaceholder;
+        IsMissingCut = isMissingCut;
         IsImage = ImagePreviewSupport.IsImageFile(fullPath);
     }
 
@@ -1771,9 +1881,23 @@ public sealed class PreviewRowViewModel
 
     public CutNumber? ParsedCut { get; }
 
+    public int? Episode { get; }
+
+    public int? Scene { get; }
+
+    public string AssetTypeLabel { get; }
+
+    public bool IsPlaceholder { get; }
+
+    public bool IsMissingCut { get; }
+
     public int? ReorderCut => ParsedCut?.Cut;
 
     public string DisplayCutId => HasCutId ? CutId : "（未识别）";
+
+    public string EpisodeDisplay => Episode is > 0 ? $"EP{Episode.Value:D2}" : "—";
+
+    public string SceneDisplay => Scene is > 0 ? $"S{Scene.Value:D2}" : "—";
 
     public bool HasCutId => !string.IsNullOrWhiteSpace(CutId);
 
@@ -1787,17 +1911,42 @@ public sealed class PreviewRowViewModel
 
     public string Status { get; }
 
+    public string StatusDisplay => Status switch
+    {
+        "Ready" => "可执行",
+        "AlreadyNamed" => "已规范",
+        "Conflict" => "冲突",
+        "Skipped" => "跳过",
+        "Unrecognized" => "未识别",
+        "PendingInsert" => "待建卡",
+        "MissingCut" => "缺卡",
+        "AlreadyInPlace" => "已在位",
+        _ => Status
+    };
+
     public string Message { get; }
+
+    public IBrush RowBackgroundBrush =>
+        IsMissingCut ? new SolidColorBrush(Color.Parse("#FFECEC"))
+        : IsPlaceholder ? new SolidColorBrush(Color.Parse("#FFF8E6"))
+        : Brushes.Transparent;
 
     public static PreviewRowViewModel FromInventory(ScanInventoryItem item) =>
         new(
             item.CutId,
             item.ParsedCut,
             item.SourcePath.Value,
-            Path.GetFileName(item.SourcePath.Value),
+            string.IsNullOrWhiteSpace(item.SourcePath.Value)
+                ? "（待添加素材）"
+                : Path.GetFileName(item.SourcePath.Value),
             item.TargetDisplay,
             item.Status,
-            item.Message);
+            item.Message,
+            item.Episode,
+            item.Scene,
+            item.AssetTypeLabel,
+            item.IsPlaceholder,
+            item.IsMissingCut);
 
     public static PreviewRowViewModel FromRename(RenamePlanItem item) =>
         new(

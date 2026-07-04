@@ -25,8 +25,10 @@ public sealed record InsertCutResult(
     int ReadyCount,
     int RenamedCount,
     int SkippedCount,
+    int ShiftedCount,
     Guid? BatchId,
-    IReadOnlyList<RenamePlanItem> Items);
+    IReadOnlyList<RenamePlanItem> Items,
+    IReadOnlyList<ScanInventoryItem> PreviewItems);
 
 public sealed partial class InsertCutHandler
 {
@@ -79,79 +81,61 @@ public sealed partial class InsertCutHandler
         }
 
         var (episode, scene) = EpisodeSceneResolver.Resolve(session, project);
-
-        var recognizedCuts = session.GetRecognized()
-            .Where(asset => asset.ParsedCut is not null)
-            .Select(asset => asset.ParsedCut!.Value)
-            .Distinct()
-            .ToList();
-
-        var scopeFrom = recognizedCuts.Count > 0
-            ? recognizedCuts.Min(cut => cut.Cut)
-            : command.AfterCut;
-        var scopeTo = recognizedCuts.Count > 0
-            ? Math.Max(recognizedCuts.Max(cut => cut.Cut), command.AfterCut)
-            : command.AfterCut;
-
-        var scope = new CutScope(
-            new EpisodeNumber(episode),
-            scene,
-            new CutNumber(episode, scene, scopeFrom),
-            new CutNumber(episode, scene, scopeTo));
-
-        var registry = await _registryRepository.GetByProjectAsync(command.ProjectId, scope, cancellationToken)
-                       ?? CutRegistry.Create(command.ProjectId, scope);
-
-        foreach (var cut in recognizedCuts)
+        var shiftPlanResult = CutInsertShiftPlanner.Build(session, episode, scene, command.AfterCut);
+        if (shiftPlanResult.IsFailure || shiftPlanResult.Value is null)
         {
-            registry.RegisterCut(cut);
+            return Result.Failure<InsertCutResult>(shiftPlanResult.Error ?? "无法计算插卡方案。");
         }
 
-        var existingSuffixes = session.Assets
-            .Where(asset => asset.ParsedCut is { } cut
-                            && cut.Episode == episode
-                            && cut.Scene == scene
-                            && cut.Cut == command.AfterCut)
-            .Select(asset => asset.ParsedCut!.Value.InsertSuffix)
-            .Concat(registry.Cuts
-                .Where(cut => cut.CutNumber.Cut == command.AfterCut)
-                .Select(cut => cut.CutNumber.InsertSuffix));
-
-        var insertResult = registry.CreateInsertCut(command.AfterCut, episode, scene, existingSuffixes);
-        if (insertResult.IsFailure)
-        {
-            return Result.Failure<InsertCutResult>(insertResult.Error ?? "无法创建插卡。");
-        }
-
-        var insertCut = insertResult.Value;
-        await _registryRepository.SaveAsync(registry, cancellationToken);
-
+        var shiftPlan = shiftPlanResult.Value;
         var versionTag = project.DefaultVersionTag;
-        var items = BuildRenameItems(session, project, insertCut, command, versionTag, command.ConflictStrategy);
+        var items = BuildRenameItems(session, project, shiftPlan, command, versionTag);
         var readyItems = items.Where(item => item.Status == RenamePlanStatus.Ready).ToList();
+        var previewItems = InsertCutPreviewBuilder.Build(
+            session,
+            shiftPlan,
+            items,
+            project,
+            _namingService,
+            command.AssetType,
+            versionTag);
 
         if (command.DryRun)
         {
             return Result.Success(new InsertCutResult(
                 true,
-                insertCut,
+                shiftPlan.InsertCut,
                 readyItems.Count,
                 0,
                 items.Count - readyItems.Count,
+                shiftPlan.RenumberMap.Count,
                 null,
-                items));
+                items,
+                previewItems));
         }
+
+        await UpdateRegistryAsync(
+            command.ProjectId,
+            session,
+            shiftPlan,
+            cancellationToken);
 
         if (readyItems.Count == 0)
         {
-            return Result.Failure<InsertCutResult>("没有可重命名的文件。");
+            return Result.Success(new InsertCutResult(
+                false,
+                shiftPlan.InsertCut,
+                0,
+                0,
+                items.Count,
+                shiftPlan.RenumberMap.Count,
+                null,
+                items,
+                previewItems));
         }
 
         var batch = OperationBatch.Create(command.ProjectId, BatchOperationType.Rename);
-        foreach (var item in readyItems)
-        {
-            batch.AddEntry(OperationKind.Rename, item.SourcePath, item.TargetPath);
-        }
+        AddStagedRenameEntries(batch, readyItems);
 
         await _fileSystemGateway.ApplyOperationsAsync(batch, progress, cancellationToken);
 
@@ -164,42 +148,83 @@ public sealed partial class InsertCutHandler
         await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
-        var renamedCount = batch.GetSuccessfulEntries().Count;
+        var renamedCount = readyItems.Count;
         return Result.Success(new InsertCutResult(
             false,
-            insertCut,
+            shiftPlan.InsertCut,
             readyItems.Count,
             renamedCount,
             items.Count - renamedCount,
+            shiftPlan.RenumberMap.Count,
             batch.Id,
-            items));
+            items,
+            previewItems));
     }
 
-    private static (int Episode, int Scene) ResolveEpisodeScene(ScanSession session, AnimationProject project) =>
-        EpisodeSceneResolver.Resolve(session, project);
+    private async Task UpdateRegistryAsync(
+        ProjectId projectId,
+        ScanSession session,
+        InsertShiftPlan shiftPlan,
+        CancellationToken cancellationToken)
+    {
+        var recognizedCuts = session.GetRecognized()
+            .Where(asset => asset.ParsedCut is not null)
+            .Select(asset => asset.ParsedCut!.Value)
+            .Distinct()
+            .ToList();
+
+        if (recognizedCuts.Count == 0)
+        {
+            return;
+        }
+
+        var scopeFrom = Math.Min(recognizedCuts.Min(cut => cut.Cut), shiftPlan.InsertCut.Cut);
+        var scopeTo = Math.Max(recognizedCuts.Max(cut => cut.Cut), shiftPlan.InsertCut.Cut) + 1;
+        var first = recognizedCuts[0];
+
+        var scope = new CutScope(
+            new EpisodeNumber(first.Episode),
+            first.Scene,
+            new CutNumber(first.Episode, first.Scene, scopeFrom),
+            new CutNumber(first.Episode, first.Scene, scopeTo));
+
+        var registry = await _registryRepository.GetByProjectAsync(projectId, scope, cancellationToken)
+                       ?? CutRegistry.Create(projectId, scope);
+
+        foreach (var cut in recognizedCuts)
+        {
+            registry.RegisterCut(cut);
+        }
+
+        registry.RegisterCut(shiftPlan.InsertCut);
+        await _registryRepository.SaveAsync(registry, cancellationToken);
+    }
 
     private List<RenamePlanItem> BuildRenameItems(
         ScanSession session,
         AnimationProject project,
-        CutNumber insertCut,
+        InsertShiftPlan shiftPlan,
         InsertCutCommand command,
-        VersionTag? versionTag,
-        ConflictResolutionStrategy conflictStrategy)
+        VersionTag? versionTag)
     {
-        var items = new List<RenamePlanItem>();
-        var targetPaths = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<RenameCandidate>();
 
         foreach (var asset in session.Assets)
         {
-            if (command.UnrecognizedOnly && asset.RecognitionStatus != RecognitionStatus.Unrecognized)
+            CutNumber? targetCut = null;
+
+            if (asset.ParsedCut is { } parsedCut
+                && shiftPlan.RenumberMap.TryGetValue(parsedCut, out var shiftedCut))
             {
-                continue;
+                targetCut = shiftedCut;
+            }
+            else if (command.UnrecognizedOnly
+                     && asset.RecognitionStatus == RecognitionStatus.Unrecognized)
+            {
+                targetCut = shiftPlan.InsertCut;
             }
 
-            if (!command.UnrecognizedOnly
-                && asset.RecognitionStatus == RecognitionStatus.Recognized
-                && asset.ParsedCut is not null
-                && asset.ParsedCut.Value.Cut != command.AfterCut)
+            if (targetCut is null)
             {
                 continue;
             }
@@ -209,14 +234,14 @@ public sealed partial class InsertCutHandler
             var effectiveVersionTag = asset.VersionTag ?? versionTag;
             var naming = _namingService.GenerateFileName(
                 project.NamingConvention,
-                insertCut,
+                targetCut.Value,
                 assetType,
                 extension,
                 effectiveVersionTag);
 
             if (naming.IsFailure)
             {
-                items.Add(new RenamePlanItem(
+                candidates.Add(new RenameCandidate(
                     asset.Id,
                     asset.OriginalPath,
                     asset.OriginalPath,
@@ -229,29 +254,48 @@ public sealed partial class InsertCutHandler
             var directory = Path.GetDirectoryName(asset.OriginalPath.Value) ?? string.Empty;
             var targetFullPath = Path.Combine(directory, naming.Value.Value);
             var targetPath = new FilePath(targetFullPath);
+            var samePath = string.Equals(
+                asset.OriginalPath.Value,
+                targetFullPath,
+                StringComparison.OrdinalIgnoreCase);
 
-            if (string.Equals(asset.OriginalPath.Value, targetFullPath, StringComparison.OrdinalIgnoreCase))
+            candidates.Add(new RenameCandidate(
+                asset.Id,
+                asset.OriginalPath,
+                targetPath,
+                naming.Value,
+                samePath ? RenamePlanStatus.AlreadyNamed : RenamePlanStatus.Ready,
+                samePath ? "已是目标卡号。" : null));
+        }
+
+        var movingSourcePaths = new HashSet<string>(
+            candidates
+                .Where(candidate => candidate.Status == RenamePlanStatus.Ready)
+                .Select(candidate => candidate.SourcePath.Value),
+            StringComparer.OrdinalIgnoreCase);
+
+        var items = new List<RenamePlanItem>();
+        var targetPaths = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Status is RenamePlanStatus.Skipped or RenamePlanStatus.AlreadyNamed)
             {
-                items.Add(new RenamePlanItem(
-                    asset.Id,
-                    asset.OriginalPath,
-                    targetPath,
-                    naming.Value,
-                    RenamePlanStatus.AlreadyNamed,
-                    "已是插卡命名。"));
+                items.Add(candidate.ToPlanItem());
                 continue;
             }
 
             var resolution = TargetPathConflictResolver.ResolveRename(
-                targetFullPath,
-                naming.Value,
-                asset.Id,
+                candidate.TargetPath.Value,
+                candidate.ProposedFileName,
+                candidate.AssetId,
                 targetPaths,
-                conflictStrategy);
+                command.ConflictStrategy,
+                movingSourcePaths);
 
             items.Add(new RenamePlanItem(
-                asset.Id,
-                asset.OriginalPath,
+                candidate.AssetId,
+                candidate.SourcePath,
                 resolution.TargetPath,
                 resolution.ProposedFileName,
                 resolution.Status,
@@ -259,5 +303,35 @@ public sealed partial class InsertCutHandler
         }
 
         return items;
+    }
+
+    private sealed record RenameCandidate(
+        Guid AssetId,
+        FilePath SourcePath,
+        FilePath TargetPath,
+        FileName ProposedFileName,
+        RenamePlanStatus Status,
+        string? Message)
+    {
+        public RenamePlanItem ToPlanItem() =>
+            new(AssetId, SourcePath, TargetPath, ProposedFileName, Status, Message);
+    }
+
+    private static void AddStagedRenameEntries(OperationBatch batch, IReadOnlyList<RenamePlanItem> readyItems)
+    {
+        var staging = new List<(FilePath TempPath, FilePath TargetPath)>();
+        foreach (var item in readyItems)
+        {
+            var directory = Path.GetDirectoryName(item.SourcePath.Value) ?? string.Empty;
+            var extension = Path.GetExtension(item.SourcePath.Value);
+            var tempPath = new FilePath(Path.Combine(directory, $".cutlab-{item.AssetId:N}{extension}"));
+            batch.AddEntry(OperationKind.Rename, item.SourcePath, tempPath);
+            staging.Add((tempPath, item.TargetPath));
+        }
+
+        foreach (var (tempPath, targetPath) in staging)
+        {
+            batch.AddEntry(OperationKind.Rename, tempPath, targetPath);
+        }
     }
 }

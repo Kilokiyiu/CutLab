@@ -25,6 +25,15 @@ public partial class MainWindow : Window
         ShotList.AddHandler(DragDrop.DropEvent, OnShotListDrop);
         Loaded += OnMainWindowLoaded;
         Closing += OnMainWindowClosing;
+        PreviewDrawingOverlay.StrokesChanged += OnPreviewDrawingStrokesChanged;
+    }
+
+    private async void OnPreviewDrawingStrokesChanged(object? sender, EventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            await viewModel.HandleDrawingStrokesChangedAsync();
+        }
     }
 
     private void OnMainWindowClosing(object? sender, WindowClosingEventArgs e)
@@ -33,6 +42,7 @@ public partial class MainWindow : Window
         if (DataContext is MainWindowViewModel viewModel)
         {
             viewModel.PersistColumnWidths();
+            viewModel.StopSequencePlaybackInternal();
         }
     }
 
@@ -51,15 +61,15 @@ public partial class MainWindow : Window
         }
 
         var columns = ShotListHeaderGrid.ColumnDefinitions;
-        if (columns.Count < 9)
+        if (columns.Count < 15)
         {
             return;
         }
 
-        columns[0].Width = viewModel.ShotColCutWidth;
-        columns[2].Width = viewModel.ShotColSourceWidth;
-        columns[4].Width = viewModel.ShotColTargetWidth;
-        columns[6].Width = viewModel.ShotColStatusWidth;
+        columns[4].Width = viewModel.ShotColCutWidth;
+        columns[8].Width = viewModel.ShotColSourceWidth;
+        columns[10].Width = viewModel.ShotColTargetWidth;
+        columns[12].Width = viewModel.ShotColStatusWidth;
     }
 
     private void OnShotListHeaderLayoutUpdated(object? sender, EventArgs e) =>
@@ -73,15 +83,15 @@ public partial class MainWindow : Window
         }
 
         var columns = ShotListHeaderGrid.ColumnDefinitions;
-        if (columns.Count < 9)
+        if (columns.Count < 15)
         {
             return;
         }
 
-        SetColumnWidth(columns[0].ActualWidth, 48, value => viewModel.ShotColCutWidth = value, viewModel.ShotColCutWidth);
-        SetColumnWidth(columns[2].ActualWidth, 64, value => viewModel.ShotColSourceWidth = value, viewModel.ShotColSourceWidth);
-        SetColumnWidth(columns[4].ActualWidth, 64, value => viewModel.ShotColTargetWidth = value, viewModel.ShotColTargetWidth);
-        SetColumnWidth(columns[6].ActualWidth, 48, value => viewModel.ShotColStatusWidth = value, viewModel.ShotColStatusWidth);
+        SetColumnWidth(columns[4].ActualWidth, 48, value => viewModel.ShotColCutWidth = value, viewModel.ShotColCutWidth);
+        SetColumnWidth(columns[8].ActualWidth, 64, value => viewModel.ShotColSourceWidth = value, viewModel.ShotColSourceWidth);
+        SetColumnWidth(columns[10].ActualWidth, 64, value => viewModel.ShotColTargetWidth = value, viewModel.ShotColTargetWidth);
+        SetColumnWidth(columns[12].ActualWidth, 48, value => viewModel.ShotColStatusWidth = value, viewModel.ShotColStatusWidth);
     }
 
     private static void SetColumnWidth(

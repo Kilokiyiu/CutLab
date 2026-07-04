@@ -4,6 +4,8 @@
 
         xmlns:vm="using:CutLab.App.ViewModels"
 
+        xmlns:controls="using:CutLab.App.Controls"
+
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -20,7 +22,7 @@
 
         Width="1400" Height="900"
 
-        Background="#2B2B2B">
+        Background="#FFFFFF">
 
 
 
@@ -98,6 +100,8 @@
 
                 <MenuItem Header="生成预览视频" Command="{Binding GeneratePreviewVideoCommand}"/>
 
+                <MenuItem Header="序列播放" Command="{Binding ToggleSequencePlaybackCommand}"/>
+
                 <Separator/>
 
                 <MenuItem Header="撤销上次操作" Command="{Binding UndoCommand}"/>
@@ -159,6 +163,8 @@
                     <Button Classes="toolbar-btn" Content="台账" Command="{Binding ExportProgressReportCommand}"/>
 
                     <Button Classes="toolbar-btn" Content="预览视频" Command="{Binding GeneratePreviewVideoCommand}"/>
+
+                    <Button Classes="toolbar-btn" Content="序列播放" Command="{Binding ToggleSequencePlaybackCommand}"/>
 
                     <Border Classes="toolbar-separator"/>
 
@@ -412,6 +418,54 @@
 
                                     Command="{Binding DetectMissingCutsCommand}"/>
 
+                            <TextBlock Text="{Binding MissingCutsSummary}"
+
+                                       TextWrapping="Wrap"
+
+                                       FontSize="11"
+
+                                       Opacity="0.85"
+
+                                       IsVisible="{Binding MissingCutsSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+
+                            <ListBox Classes="missing-cut-list"
+
+                                     MaxHeight="140"
+
+                                     ItemsSource="{Binding MissingCutItems}"
+
+                                     IsVisible="{Binding HasMissingCutItems}"
+
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+
+                                <ListBox.ItemTemplate>
+
+                                    <DataTemplate x:DataType="vm:MissingCutItemViewModel">
+
+                                        <StackPanel Margin="6,4" Spacing="2">
+
+                                            <TextBlock Text="{Binding Summary}"
+
+                                                       FontWeight="SemiBold"
+
+                                                       FontSize="11"/>
+
+                                            <TextBlock Text="{Binding Description}"
+
+                                                       FontSize="10"
+
+                                                       Opacity="0.75"
+
+                                                       TextWrapping="Wrap"/>
+
+                                        </StackPanel>
+
+                                    </DataTemplate>
+
+                                </ListBox.ItemTemplate>
+
+                            </ListBox>
+
                             <Button Classes="toolbar-btn"
 
                                     HorizontalAlignment="Stretch"
@@ -580,17 +634,25 @@
 
                               Grid.Row="0"
 
-                              Background="#484848"
+                              Background="#ECECEC"
 
                               Height="32">
 
                             <Grid.ColumnDefinitions>
 
+                                <ColumnDefinition Width="52" MinWidth="40"/>
+
+                                <ColumnDefinition Width="4"/>
+
+                                <ColumnDefinition Width="44" MinWidth="36"/>
+
+                                <ColumnDefinition Width="4"/>
+
                                 <ColumnDefinition Width="90" MinWidth="48"/>
 
                                 <ColumnDefinition Width="4"/>
 
-                                <ColumnDefinition Width="200" MinWidth="64"/>
+                                <ColumnDefinition Width="52" MinWidth="40"/>
 
                                 <ColumnDefinition Width="4"/>
 
@@ -598,7 +660,11 @@
 
                                 <ColumnDefinition Width="4"/>
 
-                                <ColumnDefinition Width="80" MinWidth="48"/>
+                                <ColumnDefinition Width="200" MinWidth="64"/>
+
+                                <ColumnDefinition Width="4"/>
+
+                                <ColumnDefinition Width="72" MinWidth="48"/>
 
                                 <ColumnDefinition Width="4"/>
 
@@ -606,47 +672,35 @@
 
                             </Grid.ColumnDefinitions>
 
-                            <TextBlock Grid.Column="0" Text="卡号" Foreground="#DDDDDD" VerticalAlignment="Center" Margin="8,0"/>
+                            <TextBlock Grid.Column="0" Text="集" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                            <GridSplitter Grid.Column="1"
+                            <GridSplitter Grid.Column="1" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                                          Classes="shot-list-column-splitter"
+                            <TextBlock Grid.Column="2" Text="场" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                                          Width="4"
+                            <GridSplitter Grid.Column="3" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                                          ResizeDirection="Columns"/>
+                            <TextBlock Grid.Column="4" Text="卡号" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                            <TextBlock Grid.Column="2" Text="来源" Foreground="#DDDDDD" VerticalAlignment="Center" Margin="8,0"/>
+                            <GridSplitter Grid.Column="5" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                            <GridSplitter Grid.Column="3"
+                            <TextBlock Grid.Column="6" Text="类型" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                                          Classes="shot-list-column-splitter"
+                            <GridSplitter Grid.Column="7" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                                          Width="4"
+                            <TextBlock Grid.Column="8" Text="来源" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                                          ResizeDirection="Columns"/>
+                            <GridSplitter Grid.Column="9" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                            <TextBlock Grid.Column="4" Text="目标" Foreground="#DDDDDD" VerticalAlignment="Center" Margin="8,0"/>
+                            <TextBlock Grid.Column="10" Text="目标" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                            <GridSplitter Grid.Column="5"
+                            <GridSplitter Grid.Column="11" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                                          Classes="shot-list-column-splitter"
+                            <TextBlock Grid.Column="12" Text="状态" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
-                                          Width="4"
+                            <GridSplitter Grid.Column="13" Classes="shot-list-column-splitter" Width="4" ResizeDirection="Columns"/>
 
-                                          ResizeDirection="Columns"/>
-
-                            <TextBlock Grid.Column="6" Text="状态" Foreground="#DDDDDD" VerticalAlignment="Center" Margin="8,0"/>
-
-                            <GridSplitter Grid.Column="7"
-
-                                          Classes="shot-list-column-splitter"
-
-                                          Width="4"
-
-                                          ResizeDirection="Columns"/>
-
-                            <TextBlock Grid.Column="8" Text="说明" Foreground="#DDDDDD" VerticalAlignment="Center" Margin="8,0"/>
+                            <TextBlock Grid.Column="14" Text="说明" Foreground="#333333" VerticalAlignment="Center" Margin="8,0"/>
 
                         </Grid>
 
@@ -670,11 +724,17 @@
 
                                 <DataTemplate x:DataType="vm:PreviewRowViewModel">
 
-                                    <Grid MinHeight="32">
+                                    <Grid MinHeight="32" Background="{Binding RowBackgroundBrush}">
 
                                         <Grid.ColumnDefinitions>
 
+                                            <ColumnDefinition Width="52"/>
+
+                                            <ColumnDefinition Width="44"/>
+
                                             <ColumnDefinition Width="{Binding #ShotList.((vm:MainWindowViewModel)DataContext).ShotColCutWidth}"/>
+
+                                            <ColumnDefinition Width="52"/>
 
                                             <ColumnDefinition Width="{Binding #ShotList.((vm:MainWindowViewModel)DataContext).ShotColSourceWidth}"/>
 
@@ -688,9 +748,9 @@
 
                                         <TextBlock Grid.Column="0"
 
-                                                   Text="{Binding DisplayCutId}"
+                                                   Text="{Binding EpisodeDisplay}"
 
-                                                   Foreground="#DDDDDD"
+                                                   Foreground="#333333"
 
                                                    VerticalAlignment="Center"
 
@@ -698,33 +758,29 @@
 
                                         <TextBlock Grid.Column="1"
 
-                                                   Text="{Binding Source}"
+                                                   Text="{Binding SceneDisplay}"
 
-                                                   Foreground="#DDDDDD"
+                                                   Foreground="#333333"
 
                                                    VerticalAlignment="Center"
 
-                                                   Margin="8,4"
-
-                                                   TextTrimming="CharacterEllipsis"/>
+                                                   Margin="8,4"/>
 
                                         <TextBlock Grid.Column="2"
 
-                                                   Text="{Binding Target}"
+                                                   Text="{Binding DisplayCutId}"
 
-                                                   Foreground="#DDDDDD"
+                                                   Foreground="#333333"
 
                                                    VerticalAlignment="Center"
 
-                                                   Margin="8,4"
-
-                                                   TextTrimming="CharacterEllipsis"/>
+                                                   Margin="8,4"/>
 
                                         <TextBlock Grid.Column="3"
 
-                                                   Text="{Binding Status}"
+                                                   Text="{Binding AssetTypeLabel}"
 
-                                                   Foreground="#DDDDDD"
+                                                   Foreground="#333333"
 
                                                    VerticalAlignment="Center"
 
@@ -732,9 +788,43 @@
 
                                         <TextBlock Grid.Column="4"
 
+                                                   Text="{Binding Source}"
+
+                                                   Foreground="#333333"
+
+                                                   VerticalAlignment="Center"
+
+                                                   Margin="8,4"
+
+                                                   TextTrimming="CharacterEllipsis"/>
+
+                                        <TextBlock Grid.Column="5"
+
+                                                   Text="{Binding Target}"
+
+                                                   Foreground="#333333"
+
+                                                   VerticalAlignment="Center"
+
+                                                   Margin="8,4"
+
+                                                   TextTrimming="CharacterEllipsis"/>
+
+                                        <TextBlock Grid.Column="6"
+
+                                                   Text="{Binding StatusDisplay}"
+
+                                                   Foreground="#333333"
+
+                                                   VerticalAlignment="Center"
+
+                                                   Margin="8,4"/>
+
+                                        <TextBlock Grid.Column="7"
+
                                                    Text="{Binding Message}"
 
-                                                   Foreground="#AAAAAA"
+                                                   Foreground="#666666"
 
                                                    VerticalAlignment="Center"
 
@@ -790,43 +880,161 @@
 
                     <Border Grid.Row="0" Classes="panel-title">
 
-                        <TextBlock Text="文件预览"/>
+                        <TextBlock Text="文件预览 / 绘制卡"/>
 
                     </Border>
 
-                    <TextBlock Grid.Row="1"
+                    <StackPanel Grid.Row="1" Margin="12,8,12,0" Spacing="6">
 
-                               Margin="12,8,12,0"
+                        <TextBlock Text="{Binding PreviewCaption}"
 
-                               Text="{Binding PreviewCaption}"
+                                   TextWrapping="Wrap"
 
-                               TextWrapping="Wrap"
+                                   FontSize="12"
 
-                               FontSize="12"
+                                   Opacity="0.8"/>
 
-                               Opacity="0.8"/>
+                        <TextBlock Text="{Binding SequenceStatusText}"
+
+                                   FontSize="11"
+
+                                   Foreground="#0078D4"
+
+                                   IsVisible="{Binding IsSequencePlaying}"/>
+
+                        <WrapPanel Orientation="Horizontal">
+
+                            <Button Classes="toolbar-btn"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="绘制模式"
+
+                                    Command="{Binding ToggleDrawModeCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="撤销笔"
+
+                                    Command="{Binding UndoDrawingStrokeCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="清除标注"
+
+                                    Command="{Binding ClearDrawingCommand}"/>
+
+                            <Button Classes="toolbar-btn primary"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="▶ 播放/停止"
+
+                                    Command="{Binding ToggleSequencePlaybackCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="上一镜"
+
+                                    Command="{Binding PreviousSequenceFrameCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+
+                                    Margin="0,0,4,4"
+
+                                    Content="下一镜"
+
+                                    Command="{Binding NextSequenceFrameCommand}"/>
+
+                        </WrapPanel>
+
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+
+                            <TextBlock Grid.Column="0"
+
+                                       Text="播放间隔(秒)"
+
+                                       FontSize="11"
+
+                                       VerticalAlignment="Center"
+
+                                       Opacity="0.75"/>
+
+                            <NumericUpDown Grid.Column="1"
+
+                                           Minimum="0.5"
+
+                                           Maximum="30"
+
+                                           Increment="0.5"
+
+                                           Value="{Binding SequenceSecondsPerCut}"/>
+
+                        </Grid>
+
+                    </StackPanel>
 
                     <Border Grid.Row="2"
 
                             Margin="12,8"
 
-                            Background="#2B2B2B"
+                            Background="#FFFFFF"
 
                             CornerRadius="2"
 
-                            BorderBrush="#555555"
+                            BorderBrush="#D0D0D0"
 
                             BorderThickness="1">
 
-                        <Image Source="{Binding PreviewImage}"
+                        <Grid>
 
-                               Stretch="Uniform"
+                            <Image Source="{Binding PreviewImage}"
 
-                               Margin="4"
+                                   Stretch="Uniform"
 
-                               HorizontalAlignment="Center"
+                                   Margin="4"
 
-                               VerticalAlignment="Center"/>
+                                   HorizontalAlignment="Center"
+
+                                   VerticalAlignment="Center"
+
+                                   IsVisible="{Binding HasPreviewImage}"/>
+
+                            <controls:PreviewDrawingCanvas x:Name="PreviewDrawingOverlay"
+
+                                                           HorizontalAlignment="Stretch"
+
+                                                           VerticalAlignment="Stretch"
+
+                                                           Margin="4"
+
+                                                           IsHitTestVisible="{Binding IsDrawModeEnabled}"
+
+                                                           IsDrawMode="{Binding IsDrawModeEnabled}"
+
+                                                           Strokes="{Binding CurrentDrawingStrokes}"
+
+                                                           StrokeColor="{Binding DrawStrokeColor}"
+
+                                                           StrokeWidth="{Binding DrawStrokeWidth}"/>
+
+                            <TextBlock Text="选择图片文件以预览或绘制"
+
+                                       HorizontalAlignment="Center"
+
+                                       VerticalAlignment="Center"
+
+                                       Opacity="0.5"
+
+                                       IsVisible="{Binding HasPreviewImage, Converter={x:Static BoolConverters.Not}}"/>
+
+                        </Grid>
 
                     </Border>
 
@@ -882,9 +1090,9 @@
 
                                             <StackPanel Width="68" Spacing="3">
 
-                                                <Border Background="#2B2B2B"
+                                                <Border Background="#FFFFFF"
 
-                                                        BorderBrush="#555555"
+                                                        BorderBrush="#D0D0D0"
 
                                                         BorderThickness="1"
 
@@ -960,7 +1168,7 @@
 
                                Text="{Binding MissingCutsSummary}"
 
-                               Foreground="#88BBFF"
+                               Foreground="#C0392B"
 
                                IsVisible="{Binding MissingCutsSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
 
