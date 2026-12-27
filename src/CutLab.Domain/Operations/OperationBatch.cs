@@ -14,6 +14,20 @@ public sealed class FileOperationEntry : Entity<Guid>
         TargetPath = targetPath;
     }
 
+    private FileOperationEntry(
+        Guid id,
+        OperationKind kind,
+        FilePath sourcePath,
+        FilePath targetPath,
+        bool success)
+    {
+        Id = id;
+        Kind = kind;
+        SourcePath = sourcePath;
+        TargetPath = targetPath;
+        Success = success;
+    }
+
     public OperationKind Kind { get; }
 
     public FilePath SourcePath { get; }
@@ -25,6 +39,14 @@ public sealed class FileOperationEntry : Entity<Guid>
     public void MarkSuccess() => Success = true;
 
     public void MarkFailed() => Success = false;
+
+    public static FileOperationEntry Restore(
+        Guid id,
+        OperationKind kind,
+        FilePath sourcePath,
+        FilePath targetPath,
+        bool success) =>
+        new(id, kind, sourcePath, targetPath, success);
 }
 
 public sealed class OperationBatch : AggregateRoot<Guid>
@@ -42,6 +64,22 @@ public sealed class OperationBatch : AggregateRoot<Guid>
         Status = BatchStatus.Pending;
     }
 
+    private OperationBatch(
+        Guid id,
+        ProjectId projectId,
+        BatchOperationType operationType,
+        BatchStatus status,
+        DateTimeOffset? appliedAt,
+        IEnumerable<FileOperationEntry> entries)
+    {
+        Id = id;
+        ProjectId = projectId;
+        OperationType = operationType;
+        Status = status;
+        AppliedAt = appliedAt;
+        _entries.AddRange(entries);
+    }
+
     public ProjectId ProjectId { get; }
 
     public BatchOperationType OperationType { get; }
@@ -54,6 +92,15 @@ public sealed class OperationBatch : AggregateRoot<Guid>
 
     public static OperationBatch Create(ProjectId projectId, BatchOperationType operationType) =>
         new(Guid.NewGuid(), projectId, operationType);
+
+    public static OperationBatch Restore(
+        Guid id,
+        ProjectId projectId,
+        BatchOperationType operationType,
+        BatchStatus status,
+        DateTimeOffset? appliedAt,
+        IEnumerable<FileOperationEntry> entries) =>
+        new(id, projectId, operationType, status, appliedAt, entries);
 
     public FileOperationEntry AddEntry(OperationKind kind, FilePath sourcePath, FilePath targetPath)
     {
@@ -69,9 +116,19 @@ public sealed class OperationBatch : AggregateRoot<Guid>
             return Result.Failure("仅待执行批次可以完成。");
         }
 
-        if (!_entries.Any(entry => entry.Success))
+        if (_entries.Count == 0)
         {
-            return Result.Failure("没有成功执行的操作。");
+            return Result.Failure("没有可执行的操作。");
+        }
+
+        var failed = _entries.Where(entry => !entry.Success).ToList();
+        if (failed.Count > 0)
+        {
+            var sample = string.Join("；", failed.Take(5).Select(entry => entry.SourcePath.Value));
+            return Result.Failure(
+                failed.Count == _entries.Count
+                    ? $"批量操作失败并已回滚：{sample}"
+                    : $"批量操作存在失败项并已回滚：{sample}");
         }
 
         Status = BatchStatus.Applied;

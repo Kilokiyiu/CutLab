@@ -45,6 +45,7 @@ public class ExportMissingCutsHandlerTests
 
             var scanResult = await scanHandler.HandleAsync(new ScanFolderCommand(projectId, tempDir, false));
             var getMissingHandler = new GetMissingCutsFromSessionHandler(
+                projectRepository,
                 sessionRepository,
                 registryRepository,
                 unitOfWork);

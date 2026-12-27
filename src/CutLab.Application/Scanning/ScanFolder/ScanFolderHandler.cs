@@ -58,7 +58,9 @@ public sealed class ScanFolderHandler
             var recognition = _recognitionService.TryParse(
                 fileName,
                 project.RecognitionPatterns,
-                project.NamingConvention);
+                project.NamingConvention,
+                project.Episode.Value,
+                fallbackScene: 1);
 
             FileName? proposed = null;
             if (recognition.CutNumber is { } cut && recognition.AssetType is { } type)

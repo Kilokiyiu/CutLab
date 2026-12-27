@@ -7,6 +7,7 @@ using CutLab.Domain.Projects;
 using CutLab.Domain.Scanning;
 using CutLab.Domain.Services;
 using CutLab.Infrastructure.Archive;
+using CutLab.Infrastructure.Clip;
 using CutLab.Infrastructure.Export;
 using CutLab.Infrastructure.FileSystem;
 using CutLab.Infrastructure.Naming;
@@ -30,9 +31,14 @@ public static class DependencyInjection
         services.AddSingleton<IAnimationProjectRepository>(_ => new JsonProjectRepository(storeDirectory));
         services.AddSingleton<ICutRegistryRepository, InMemoryCutRegistryRepository>();
         services.AddSingleton<IScanSessionRepository, InMemoryScanSessionRepository>();
-        services.AddSingleton<IOperationBatchRepository, InMemoryOperationBatchRepository>();
+        var operationStoreDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "CutLab",
+            "operations");
+        services.AddSingleton<IOperationBatchRepository>(_ => new JsonOperationBatchRepository(operationStoreDirectory));
         services.AddSingleton<IUnitOfWork, JsonUnitOfWork>();
         services.AddSingleton<IFileSystemGateway, LocalFileSystemGateway>();
+        services.AddSingleton<IClipPreviewService>(_ => new ClipStudioClipReader());
         services.AddSingleton<INamingService, TemplateNamingService>();
         services.AddSingleton<IRecognitionService, RegexRecognitionService>();
         services.AddSingleton<IFrameSequenceAnalyzer, FrameSequenceAnalyzer>();

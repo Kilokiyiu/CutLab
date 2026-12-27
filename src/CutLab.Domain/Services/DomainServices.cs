@@ -25,7 +25,9 @@ public interface IRecognitionService
     RecognitionResult TryParse(
         string fileName,
         IReadOnlyList<RecognitionPattern> patterns,
-        NamingConvention defaultConvention);
+        NamingConvention defaultConvention,
+        int? fallbackEpisode = null,
+        int? fallbackScene = null);
 }
 
 public interface IGapAnalysisService

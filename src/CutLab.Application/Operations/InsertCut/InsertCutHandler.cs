@@ -148,7 +148,7 @@ public sealed partial class InsertCutHandler
         await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
-        var renamedCount = readyItems.Count;
+        var renamedCount = readyItems.Count; // Complete() already guarantees all staged ops succeeded (incl. two-phase temps).
         return Result.Success(new InsertCutResult(
             false,
             shiftPlan.InsertCut,

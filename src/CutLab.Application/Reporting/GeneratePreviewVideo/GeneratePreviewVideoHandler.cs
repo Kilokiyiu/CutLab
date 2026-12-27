@@ -92,8 +92,11 @@ public sealed class GeneratePreviewVideoHandler
             .Where(asset => asset.ParsedCut is not null
                             && asset.AssetType is not null
                             && ImageExtensions.Contains(Path.GetExtension(asset.OriginalPath.Value)))
-            .GroupBy(asset => asset.ParsedCut!.Value.Cut)
-            .OrderBy(group => group.Key)
+            .GroupBy(asset => asset.ParsedCut!.Value)
+            .OrderBy(group => group.Key.Episode)
+            .ThenBy(group => group.Key.Scene)
+            .ThenBy(group => group.Key.Cut)
+            .ThenBy(group => group.Key.InsertSuffix ?? string.Empty)
             .Select(group => PickBestAsset(group, preferredType))
             .Where(asset => asset is not null)
             .Cast<ProductionAsset>()

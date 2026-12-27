@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CutLab.App.Services;
+using CutLab.Domain.ValueObjects;
 
 public partial class MainWindowViewModel
 {
@@ -111,7 +112,7 @@ public partial class MainWindowViewModel
     {
         if (_sequenceTimer is not null && IsSequencePlaying)
         {
-            _sequenceTimer.Interval = TimeSpan.FromSeconds(Math.Max(0.5, value));
+            ApplySequenceTimerInterval(_sequenceIndex);
         }
     }
 
@@ -186,12 +187,25 @@ public partial class MainWindowViewModel
         ShowSequenceFrame(_sequenceIndex);
 
         _sequenceTimer ??= new DispatcherTimer();
-        _sequenceTimer.Interval = TimeSpan.FromSeconds(Math.Max(0.5, SequenceSecondsPerCut));
+        ApplySequenceTimerInterval(_sequenceIndex);
         _sequenceTimer.Tick -= OnSequenceTick;
         _sequenceTimer.Tick += OnSequenceTick;
         _sequenceTimer.Start();
 
-        StatusMessage = $"开始序列播放，共 {_sequenceFrames.Count} 镜。";
+        StatusMessage = $"开始序列播放，共 {_sequenceFrames.Count} 帧/镜。";
+    }
+
+    private void ApplySequenceTimerInterval(int index)
+    {
+        if (_sequenceTimer is null || _sequenceFrames.Count == 0)
+        {
+            return;
+        }
+
+        var frame = _sequenceFrames[Math.Clamp(index, 0, _sequenceFrames.Count - 1)];
+        var seconds = frame.PlaybackSeconds
+                      ?? Math.Max(0.5, SequenceSecondsPerCut);
+        _sequenceTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(seconds, 1.0 / 120.0, 30.0));
     }
 
     public void StopSequencePlaybackInternal()
@@ -217,6 +231,7 @@ public partial class MainWindowViewModel
 
         _sequenceIndex = (_sequenceIndex + 1) % _sequenceFrames.Count;
         ShowSequenceFrame(_sequenceIndex);
+        ApplySequenceTimerInterval(_sequenceIndex);
     }
 
     private void StepSequence(int delta)
@@ -246,14 +261,91 @@ public partial class MainWindowViewModel
         PreviewCaption = $"序列播放 · {SequenceStatusText} · {frame.Source}";
     }
 
-    private List<PreviewRowViewModel> BuildSequenceFrames() =>
-        PreviewItems
+    private List<PreviewRowViewModel> BuildSequenceFrames()
+    {
+        var frames = new List<PreviewRowViewModel>();
+        var groups = PreviewItems
             .Where(row => row.IsImage
                           && row.HasCutId
                           && !row.IsPlaceholder
                           && File.Exists(row.FullPath))
-            .GroupBy(row => row.ReorderCut ?? int.MaxValue)
-            .OrderBy(group => group.Key)
-            .Select(group => group.First())
-            .ToList();
+            .GroupBy(row => row.ParsedCut ?? new CutNumber(0, 0, row.ReorderCut ?? int.MaxValue))
+            .OrderBy(group => group.Key.Episode)
+            .ThenBy(group => group.Key.Scene)
+            .ThenBy(group => group.Key.Cut)
+            .ThenBy(group => group.Key.InsertSuffix ?? string.Empty);
+
+        foreach (var group in groups)
+        {
+            var best = group.FirstOrDefault(row =>
+                           ImagePreviewSupport.IsImageFile(row.FullPath)
+                           && !ImagePreviewSupport.IsClipFile(row.FullPath))
+                       ?? group.First();
+
+            if (ImagePreviewSupport.IsClipFile(best.FullPath))
+            {
+                var internalPlayback = _clipPreviewService.EnsureAnimationPlayback(best.FullPath);
+                if (internalPlayback is { FramePaths.Count: > 0 })
+                {
+                    var seconds = internalPlayback.FrameRate > 0
+                        ? 1.0 / internalPlayback.FrameRate
+                        : 1.0 / 24.0;
+                    foreach (var framePath in internalPlayback.FramePaths)
+                    {
+                        frames.Add(new PreviewRowViewModel(
+                            best.CutId,
+                            best.ParsedCut,
+                            framePath,
+                            Path.GetFileName(framePath),
+                            best.Target,
+                            best.Status,
+                            "CLIP 内部动画帧",
+                            best.Episode,
+                            best.Scene,
+                            best.AssetTypeLabel,
+                            playbackSeconds: seconds));
+                    }
+
+                    continue;
+                }
+
+                var clipInfo = _clipPreviewService.TryRead(best.FullPath);
+                if (!string.IsNullOrWhiteSpace(clipInfo?.SidecarImageSequenceDirectory)
+                    && Directory.Exists(clipInfo.SidecarImageSequenceDirectory))
+                {
+                    var sequenceFrames = Directory
+                        .EnumerateFiles(clipInfo.SidecarImageSequenceDirectory, "*.png")
+                        .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (sequenceFrames.Count > 0)
+                    {
+                        var seconds = clipInfo.FrameRate is > 0
+                            ? 1.0 / clipInfo.FrameRate.Value
+                            : (double?)null;
+                        foreach (var framePath in sequenceFrames)
+                        {
+                            frames.Add(new PreviewRowViewModel(
+                                best.CutId,
+                                best.ParsedCut,
+                                framePath,
+                                Path.GetFileName(framePath),
+                                best.Target,
+                                best.Status,
+                                "CLIP 导出序列帧",
+                                best.Episode,
+                                best.Scene,
+                                best.AssetTypeLabel,
+                                playbackSeconds: seconds));
+                        }
+
+                        continue;
+                    }
+                }
+            }
+
+            frames.Add(best);
+        }
+
+        return frames;
+    }
 }

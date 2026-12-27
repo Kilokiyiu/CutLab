@@ -35,8 +35,24 @@ internal sealed class JsonProjectRepository : IAnimationProjectRepository
     public async Task SaveAsync(AnimationProject project, CancellationToken cancellationToken = default)
     {
         var path = GetPath(project.Id);
-        await using var stream = File.Create(path);
-        await JsonSerializer.SerializeAsync(stream, AnimationProjectDto.FromDomain(project), JsonOptions, cancellationToken);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var tempPath = path + ".tmp";
+        await using (var stream = File.Create(tempPath))
+        {
+            await JsonSerializer.SerializeAsync(
+                stream,
+                AnimationProjectDto.FromDomain(project),
+                JsonOptions,
+                cancellationToken);
+        }
+
+        File.Copy(tempPath, path, overwrite: true);
+        File.Delete(tempPath);
     }
 
     public Task DeleteAsync(ProjectId id, CancellationToken cancellationToken = default)

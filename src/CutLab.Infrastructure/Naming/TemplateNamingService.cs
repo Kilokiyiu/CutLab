@@ -24,15 +24,17 @@ public sealed class TemplateNamingService : INamingService
             cutToken += cut.InsertSuffix;
         }
 
-        var body = convention.Template
+        var body = NamingConvention.ApplySeparatorToTemplate(convention.Template, convention.Separator)
             .Replace("{EP:02}", cut.Episode.ToString("D2"), StringComparison.Ordinal)
             .Replace("{SC:02}", cut.Scene.ToString("D2"), StringComparison.Ordinal)
             .Replace("{CUT:03}", cutToken, StringComparison.Ordinal)
-            .Replace("{TYPE}", typeSuffix, StringComparison.Ordinal);
+            .Replace("{CUT}", cutToken, StringComparison.Ordinal)
+            .Replace("{TYPE}", typeSuffix, StringComparison.Ordinal)
+            .Replace("{SEP}", convention.Separator, StringComparison.Ordinal);
 
         if (versionTag is not null)
         {
-            body += $"_{versionTag.Value.Value}";
+            body += $"{convention.Separator}{versionTag.Value.Value}";
         }
 
         var normalizedExtension = extension.StartsWith('.') ? extension : $".{extension}";

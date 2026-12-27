@@ -123,13 +123,14 @@ public sealed class ReorderCutsHandler
         await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
+        var renamedCount = readyItems.Count; // Complete() already guarantees all staged ops succeeded (incl. two-phase temps).
         return Result.Success(new ReorderCutsResult(
             false,
             command.MovedCut,
             command.TargetIndex,
             readyItems.Count,
-            readyItems.Count,
-            items.Count - readyItems.Count,
+            renamedCount,
+            items.Count - renamedCount,
             batch.Id,
             items));
     }

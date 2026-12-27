@@ -1,4 +1,4 @@
-﻿namespace CutLab.App.ViewModels;
+namespace CutLab.App.ViewModels;
 
 using System;
 using System.Collections.ObjectModel;
@@ -66,6 +66,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly DeleteProjectHandler _deleteProjectHandler;
     private readonly ListOperationHistoryHandler _listOperationHistoryHandler;
     private readonly IPreviewVideoGenerator _previewVideoGenerator;
+    private readonly IClipPreviewService _clipPreviewService;
     private readonly ICutDrawingStore _cutDrawingStore;
     private readonly IUserPreferencesStore _userPreferencesStore;
 
@@ -100,6 +101,7 @@ public partial class MainWindowViewModel : ViewModelBase
         DeleteProjectHandler deleteProjectHandler,
         ListOperationHistoryHandler listOperationHistoryHandler,
         IPreviewVideoGenerator previewVideoGenerator,
+        IClipPreviewService clipPreviewService,
         ICutDrawingStore cutDrawingStore,
         IUserPreferencesStore userPreferencesStore)
     {
@@ -128,6 +130,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _deleteProjectHandler = deleteProjectHandler;
         _listOperationHistoryHandler = listOperationHistoryHandler;
         _previewVideoGenerator = previewVideoGenerator;
+        _clipPreviewService = clipPreviewService;
         _cutDrawingStore = cutDrawingStore;
         _userPreferencesStore = userPreferencesStore;
 
@@ -322,7 +325,9 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        await RunOperationAsync($"正在调整卡号 C{movedCut:D3}...", async progress =>
+        await RunOperationAsync(
+            DryRunOnly ? $"正在预览卡号重排 C{movedCut:D3}..." : $"正在调整卡号 C{movedCut:D3}...",
+            async progress =>
         {
             var preview = await _reorderCutsHandler.HandleAsync(new ReorderCutsCommand(
                 _currentProjectId.Value,
@@ -346,6 +351,19 @@ public partial class MainWindowViewModel : ViewModelBase
             if (preview.Value.ReadyCount == 0)
             {
                 return "卡号顺序未发生变化。";
+            }
+
+            if (DryRunOnly)
+            {
+                return $"卡号重排预览：将重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
+            }
+
+            var confirmed = await _windowService.ConfirmAsync(
+                "确认卡号重排",
+                $"将按新顺序重命名 {preview.Value.ReadyCount} 个文件，是否继续？");
+            if (!confirmed)
+            {
+                return "已取消卡号重排。";
             }
 
             var result = await _reorderCutsHandler.HandleAsync(
@@ -835,6 +853,14 @@ public partial class MainWindowViewModel : ViewModelBase
                 return $"插卡预览：新建 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
             }
 
+            var insertConfirmed = await _windowService.ConfirmAsync(
+                "确认插卡",
+                $"将新建镜位 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，并重命名 {preview.Value.ReadyCount} 个文件，是否继续？");
+            if (!insertConfirmed)
+            {
+                return "已取消插卡。";
+            }
+
             if (preview.Value.ReadyCount == 0)
             {
                 var registerOnly = await _insertCutHandler.HandleAsync(
@@ -1023,28 +1049,53 @@ public partial class MainWindowViewModel : ViewModelBase
 
         await RunOperationAsync(DryRunOnly ? "正在预览重命名..." : "正在执行重命名...", async progress =>
         {
-            var result = await _executeRenameHandler.HandleAsync(
+            var preview = await _executeRenameHandler.HandleAsync(
                 new ExecuteRenameCommand(
                     _currentProjectId.Value,
                     _currentSessionId.Value,
-                    DryRun: DryRunOnly,
-                    ConflictStrategy: CurrentConflictStrategy),
-                DryRunOnly ? null : progress);
+                    DryRun: true,
+                    ConflictStrategy: CurrentConflictStrategy));
 
-            if (result.IsFailure || result.Value is null)
+            if (preview.IsFailure || preview.Value is null)
             {
-                return result.Error ?? "重命名失败。";
+                return preview.Error ?? "重命名预览失败。";
+            }
+
+            PreviewItems.Clear();
+            foreach (var item in preview.Value.Items)
+            {
+                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
             }
 
             if (DryRunOnly)
             {
-                PreviewItems.Clear();
-                foreach (var item in result.Value.Items)
-                {
-                    PreviewItems.Add(PreviewRowViewModel.FromRename(item));
-                }
+                return $"重命名预览：可执行 {preview.Value.ReadyCount}，跳过 {preview.Value.SkippedCount}。（仅预览模式）";
+            }
 
-                return $"重命名预览：可执行 {result.Value.ReadyCount}，跳过 {result.Value.SkippedCount}。（仅预览模式）";
+            if (preview.Value.ReadyCount == 0)
+            {
+                return $"没有可重命名的文件（跳过 {preview.Value.SkippedCount}）。";
+            }
+
+            var confirmed = await _windowService.ConfirmAsync(
+                "确认重命名",
+                $"将重命名 {preview.Value.ReadyCount} 个文件（跳过 {preview.Value.SkippedCount}），是否继续？");
+            if (!confirmed)
+            {
+                return "已取消重命名。";
+            }
+
+            var result = await _executeRenameHandler.HandleAsync(
+                new ExecuteRenameCommand(
+                    _currentProjectId.Value,
+                    _currentSessionId.Value,
+                    DryRun: false,
+                    ConflictStrategy: CurrentConflictStrategy),
+                progress);
+
+            if (result.IsFailure || result.Value is null)
+            {
+                return result.Error ?? "重命名失败。";
             }
 
             await RescanAsync();
@@ -1280,6 +1331,15 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 var previewAction = mode == ArchiveExecutionMode.CreateDirectoriesOnly ? "建目录" : "移动文件";
                 return $"{previewAction}预览：可执行 {preview.Value.ReadyCount}，跳过 {preview.Value.SkippedCount}。（仅预览模式）";
+            }
+
+            var archiveAction = mode == ArchiveExecutionMode.CreateDirectoriesOnly ? "创建目录" : "移动文件";
+            var archiveConfirmed = await _windowService.ConfirmAsync(
+                $"确认{archiveAction}",
+                $"将{archiveAction} {preview.Value.ReadyCount} 项（跳过 {preview.Value.SkippedCount}），是否继续？");
+            if (!archiveConfirmed)
+            {
+                return $"已取消{archiveAction}。";
             }
 
             var result = await _executeArchiveHandler.HandleAsync(
@@ -1809,16 +1869,46 @@ public partial class MainWindowViewModel : ViewModelBase
             PreviewCaption = $"{value.CutId} · {value.Source}";
         }
 
-        if (!value.IsImage || !File.Exists(value.FullPath))
+        if (!File.Exists(value.FullPath))
         {
-            PreviewCaption = $"{PreviewCaption}（非图片文件）";
+            PreviewCaption = $"{PreviewCaption}（文件不存在）";
             OnPropertyChanged(nameof(HasPreviewImage));
             return;
         }
 
         try
         {
-            PreviewImage = new Bitmap(value.FullPath);
+            if (ImagePreviewSupport.IsClipFile(value.FullPath))
+            {
+                var clipInfo = _clipPreviewService.TryRead(value.FullPath);
+                var previewPath = clipInfo?.PreviewImagePath;
+                if (string.IsNullOrWhiteSpace(previewPath) || !File.Exists(previewPath))
+                {
+                    PreviewCaption = $"{PreviewCaption}（CLIP 无可提取预览）";
+                    OnPropertyChanged(nameof(HasPreviewImage));
+                    return;
+                }
+
+                PreviewImage = new Bitmap(previewPath);
+                var duration = clipInfo?.DurationLabel ?? "未知";
+                var notes = clipInfo?.Notes ?? "已提取画布预览。";
+                var playHint = clipInfo?.HasInternalAnimation == true
+                    ? $"可直接播放 CLIP 内部动画（约 {clipInfo.InternalAnimationFrameCount} 帧）。点“序列播放”按时间轴帧率播放。"
+                    : clipInfo?.HasPlayableSidecar == true
+                        ? "发现旁边的导出序列/视频，序列播放将使用它们。"
+                        : "未检出可解码的セル动画；可从 CSP 导出序列帧或视频作为后备。";
+                PreviewCaption = $"{PreviewCaption} · CLIP 预览 · 时长 {duration} · {notes} {playHint}";
+            }
+            else if (value.IsImage)
+            {
+                PreviewImage = new Bitmap(value.FullPath);
+            }
+            else
+            {
+                PreviewCaption = $"{PreviewCaption}（非图片文件）";
+                OnPropertyChanged(nameof(HasPreviewImage));
+                return;
+            }
         }
         catch
         {
@@ -1860,7 +1950,8 @@ public sealed class PreviewRowViewModel
         int? scene = null,
         string? assetTypeLabel = null,
         bool isPlaceholder = false,
-        bool isMissingCut = false)
+        bool isMissingCut = false,
+        double? playbackSeconds = null)
     {
         CutId = cutId;
         ParsedCut = parsedCut;
@@ -1874,8 +1965,12 @@ public sealed class PreviewRowViewModel
         AssetTypeLabel = assetTypeLabel ?? "—";
         IsPlaceholder = isPlaceholder;
         IsMissingCut = isMissingCut;
-        IsImage = ImagePreviewSupport.IsImageFile(fullPath);
+        PlaybackSeconds = playbackSeconds;
+        IsImage = ImagePreviewSupport.IsPreviewableFile(fullPath)
+                  || fullPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
     }
+
+    public double? PlaybackSeconds { get; }
 
     public string CutId { get; }
 

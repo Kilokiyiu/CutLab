@@ -9,29 +9,34 @@ public sealed partial class RegexRecognitionService : IRecognitionService
     public RecognitionResult TryParse(
         string fileName,
         IReadOnlyList<RecognitionPattern> patterns,
-        NamingConvention defaultConvention)
+        NamingConvention defaultConvention,
+        int? fallbackEpisode = null,
+        int? fallbackScene = null)
     {
         var nameWithoutExtension = Path.GetFileNameWithoutExtension(fileName);
         var suffixes = MergeTypeSuffixes(defaultConvention.TypeSuffixes);
+        var episodeFallback = fallbackEpisode is > 0 ? fallbackEpisode.Value : 1;
+        var sceneFallback = fallbackScene is > 0 ? fallbackScene.Value : 1;
+        var separator = string.IsNullOrEmpty(defaultConvention.Separator) ? "_" : defaultConvention.Separator;
 
-        if (BuildStandardPattern(suffixes).Match(nameWithoutExtension) is { Success: true } standardMatch)
+        if (BuildStandardPattern(suffixes, separator).Match(nameWithoutExtension) is { Success: true } standardMatch)
         {
             return ParseStandardMatch(standardMatch, suffixes);
         }
 
-        if (BuildSimplePattern(suffixes).Match(nameWithoutExtension) is { Success: true } simpleMatch)
+        if (BuildSimplePattern(suffixes, separator).Match(nameWithoutExtension) is { Success: true } simpleMatch)
         {
-            return ParseSimpleMatch(simpleMatch, defaultConvention, suffixes);
+            return ParseSimpleMatch(simpleMatch, episodeFallback, sceneFallback, suffixes);
         }
 
         if (BuildChineseCardPattern(suffixes).Match(nameWithoutExtension) is { Success: true } chineseMatch)
         {
-            return ParseChineseMatch(chineseMatch, defaultConvention, suffixes);
+            return ParseChineseMatch(chineseMatch, episodeFallback, sceneFallback, suffixes);
         }
 
         if (OrdinalCardPattern().Match(nameWithoutExtension) is { Success: true } ordinalMatch)
         {
-            return ParseOrdinalMatch(ordinalMatch);
+            return ParseOrdinalMatch(ordinalMatch, episodeFallback, sceneFallback);
         }
 
         foreach (var pattern in patterns)
@@ -47,7 +52,7 @@ public sealed partial class RegexRecognitionService : IRecognitionService
                 continue;
             }
 
-            return ParseCustomMatch(customMatch, defaultConvention, suffixes);
+            return ParseCustomMatch(customMatch, episodeFallback, sceneFallback, suffixes);
         }
 
         return new RecognitionResult(null, null, RecognitionStatus.Unrecognized, "未匹配任何识别规则。");
@@ -68,7 +73,8 @@ public sealed partial class RegexRecognitionService : IRecognitionService
 
     private static RecognitionResult ParseSimpleMatch(
         Match match,
-        NamingConvention defaultConvention,
+        int episode,
+        int scene,
         IReadOnlyDictionary<AssetType, string> suffixes)
     {
         var cut = int.Parse(match.Groups["cut"].Value);
@@ -77,24 +83,25 @@ public sealed partial class RegexRecognitionService : IRecognitionService
             : match.Groups["insert"].Value;
         var typeText = match.Groups["type"].Value;
         var versionTag = ParseVersionGroup(match);
-        return BuildResult(defaultConvention, cut, insert, typeText, versionTag, suffixes);
+        return BuildResult(episode, scene, cut, insert, typeText, versionTag, suffixes);
     }
 
     private static RecognitionResult ParseChineseMatch(
         Match match,
-        NamingConvention defaultConvention,
+        int episode,
+        int scene,
         IReadOnlyDictionary<AssetType, string> suffixes)
     {
         var cut = int.Parse(match.Groups["cut"].Value);
         var typeText = match.Groups["type"].Value;
-        return BuildResult(defaultConvention, cut, null, typeText, null, suffixes);
+        return BuildResult(episode, scene, cut, null, typeText, null, suffixes);
     }
 
-    private static RecognitionResult ParseOrdinalMatch(Match match)
+    private static RecognitionResult ParseOrdinalMatch(Match match, int episode, int scene)
     {
         var cut = int.Parse(match.Groups["cut"].Value);
         return new RecognitionResult(
-            new CutNumber(1, 1, cut),
+            new CutNumber(episode, scene, cut),
             null,
             RecognitionStatus.Unrecognized,
             "已识别卡号，但缺少资产类型。",
@@ -103,7 +110,8 @@ public sealed partial class RegexRecognitionService : IRecognitionService
 
     private static RecognitionResult ParseCustomMatch(
         Match match,
-        NamingConvention defaultConvention,
+        int episodeFallback,
+        int sceneFallback,
         IReadOnlyDictionary<AssetType, string> suffixes)
     {
         if (!match.Groups["cut"].Success)
@@ -113,10 +121,10 @@ public sealed partial class RegexRecognitionService : IRecognitionService
 
         var episode = match.Groups["ep"].Success
             ? int.Parse(match.Groups["ep"].Value)
-            : ExtractEpisode(defaultConvention);
+            : episodeFallback;
         var scene = match.Groups["sc"].Success
             ? int.Parse(match.Groups["sc"].Value)
-            : ExtractScene(defaultConvention);
+            : sceneFallback;
         var cut = int.Parse(match.Groups["cut"].Value);
         var insert = match.Groups["insert"].Success && !string.IsNullOrEmpty(match.Groups["insert"].Value)
             ? match.Groups["insert"].Value
@@ -140,31 +148,6 @@ public sealed partial class RegexRecognitionService : IRecognitionService
         match.Groups["version"].Success
             ? VersionTagParser.TryParse(match.Groups["version"].Value)
             : null;
-
-    private static RecognitionResult BuildResult(
-        NamingConvention convention,
-        int cut,
-        string? insertSuffix,
-        string typeText,
-        VersionTag? versionTag,
-        IReadOnlyDictionary<AssetType, string> suffixes)
-    {
-        var episode = ExtractEpisode(convention);
-        var scene = ExtractScene(convention);
-        return BuildResult(episode, scene, cut, insertSuffix, typeText, versionTag, suffixes);
-    }
-
-    private static int ExtractEpisode(NamingConvention convention)
-    {
-        var match = EpisodeTokenPattern().Match(convention.Template);
-        return match.Success ? int.Parse(match.Groups["value"].Value) : 1;
-    }
-
-    private static int ExtractScene(NamingConvention convention)
-    {
-        var match = SceneTokenPattern().Match(convention.Template);
-        return match.Success ? int.Parse(match.Groups["value"].Value) : 1;
-    }
 
     private static RecognitionResult BuildResult(
         int episode,
@@ -227,19 +210,21 @@ public sealed partial class RegexRecognitionService : IRecognitionService
         return merged;
     }
 
-    private static Regex BuildStandardPattern(IReadOnlyDictionary<AssetType, string> suffixes)
+    private static Regex BuildStandardPattern(IReadOnlyDictionary<AssetType, string> suffixes, string separator)
     {
         var typeGroup = RecognitionPatternCompiler.BuildTypeGroup(suffixes);
+        var sep = Regex.Escape(separator);
         return new Regex(
-            $"^EP(?<ep>\\d+)_S(?<sc>\\d+)_C(?<cut>\\d+)(?<insert>[a-z]?)_{typeGroup}(?:_(?<version>v\\d+|draft|s))?$",
+            $"^EP(?<ep>\\d+){sep}S(?<sc>\\d+){sep}C(?<cut>\\d+)(?<insert>[a-z]?){sep}{typeGroup}(?:{sep}(?<version>v\\d+|draft|s))?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
-    private static Regex BuildSimplePattern(IReadOnlyDictionary<AssetType, string> suffixes)
+    private static Regex BuildSimplePattern(IReadOnlyDictionary<AssetType, string> suffixes, string separator)
     {
         var typeGroup = RecognitionPatternCompiler.BuildTypeGroup(suffixes);
+        var sep = Regex.Escape(separator);
         return new Regex(
-            $"^C(?<cut>\\d+)(?<insert>[a-z]?)_{typeGroup}(?:_(?<version>v\\d+|draft|s))?$",
+            $"^C(?<cut>\\d+)(?<insert>[a-z]?){sep}{typeGroup}(?:{sep}(?<version>v\\d+|draft|s))?$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 
@@ -251,10 +236,4 @@ public sealed partial class RegexRecognitionService : IRecognitionService
 
     [GeneratedRegex(@"^第(?<cut>\d+)卡$")]
     private static partial Regex OrdinalCardPattern();
-
-    [GeneratedRegex(@"EP(?<value>\d+)")]
-    private static partial Regex EpisodeTokenPattern();
-
-    [GeneratedRegex(@"S(?<value>\d+)")]
-    private static partial Regex SceneTokenPattern();
 }

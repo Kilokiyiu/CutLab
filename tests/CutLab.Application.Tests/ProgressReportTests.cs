@@ -98,6 +98,7 @@ public class MissingInsertSuffixTests
                 new TemplateNamingService()).HandleAsync(new ScanFolderCommand(projectId, tempDir, false));
 
             var result = await new GetMissingCutsFromSessionHandler(
+                projectRepository,
                 sessionRepository,
                 registryRepository,
                 new JsonUnitOfWork()).HandleAsync(
