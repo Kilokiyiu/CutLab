@@ -102,7 +102,7 @@ internal static class ClipStudioAnimationDecoder
             var cacheDir = GetAnimationCacheDirectory(cacheRoot, clipPath);
             Directory.CreateDirectory(cacheDir);
             var markerPath = Path.Combine(cacheDir, "meta.txt");
-            var expectedMarker = $"{File.GetLastWriteTimeUtc(clipPath):O}|{start}|{end}|{timeline.FrameRate:R}|{frameCount}";
+            var expectedMarker = $"v3-mask-vector|{File.GetLastWriteTimeUtc(clipPath):O}|{start}|{end}|{timeline.FrameRate:R}|{frameCount}";
             var framePaths = new List<string>(frameCount);
             for (var frame = start; frame < end; frame++)
             {
@@ -136,6 +136,24 @@ internal static class ClipStudioAnimationDecoder
                 return cached;
             }
 
+            var vectorIds = ReadVectorExternalIds(connection);
+            var vectorCache = new Dictionary<long, List<List<VectorPoint>>?>();
+            List<List<VectorPoint>>? GetVectors(long mainId)
+            {
+                if (!vectorCache.TryGetValue(mainId, out var cached))
+                {
+                    cached = null;
+                    if (vectorIds.TryGetValue(mainId, out var key) && external.TryGetValue(key, out var body))
+                    {
+                        cached = ParseVectorStrokes(body);
+                    }
+
+                    vectorCache[mainId] = cached;
+                }
+
+                return cached;
+            }
+
             for (var frame = start; frame < end; frame++)
             {
                 var pixels = new byte[checked(canvas.Width * canvas.Height * 4)];
@@ -146,6 +164,7 @@ internal static class ClipStudioAnimationDecoder
                     layers,
                     celTracks,
                     GetRaster,
+                    GetVectors,
                     pixels,
                     canvas.Width,
                     canvas.Height);
@@ -219,6 +238,7 @@ internal static class ClipStudioAnimationDecoder
         Dictionary<long, LayerInfo> layers,
         List<CelTrack> celTracks,
         Func<long, LayerRaster?> getRaster,
+        Func<long, List<List<VectorPoint>>?> getVectors,
         byte[] canvas,
         int canvasW,
         int canvasH)
@@ -228,9 +248,16 @@ internal static class ClipStudioAnimationDecoder
             return;
         }
 
+        // FRAME_MASK and other mask layers store an opaque white fill that covers the drawing.
+        if ((layer.LayerType & 2) != 0)
+        {
+            return;
+        }
+
         if (layer.SpecialRenderType == 20 || layer.LayerType == 1584)
         {
             CompositeRaster(canvas, canvasW, canvasH, getRaster(mainId), layer);
+            DrawVectorLayer(canvas, canvasW, canvasH, getVectors(mainId), layer);
             return;
         }
 
@@ -242,7 +269,7 @@ internal static class ClipStudioAnimationDecoder
             {
                 if (layers.TryGetValue(childId, out var child) && child.Name == celName)
                 {
-                    PaintNode(childId, frame, fps, layers, celTracks, getRaster, canvas, canvasW, canvasH);
+                    PaintNode(childId, frame, fps, layers, celTracks, getRaster, getVectors, canvas, canvasW, canvasH);
                 }
             }
 
@@ -253,13 +280,14 @@ internal static class ClipStudioAnimationDecoder
         {
             foreach (var childId in Children(layers, mainId))
             {
-                PaintNode(childId, frame, fps, layers, celTracks, getRaster, canvas, canvasW, canvasH);
+                PaintNode(childId, frame, fps, layers, celTracks, getRaster, getVectors, canvas, canvasW, canvasH);
             }
 
             return;
         }
 
         CompositeRaster(canvas, canvasW, canvasH, getRaster(mainId), layer);
+        DrawVectorLayer(canvas, canvasW, canvasH, getVectors(mainId), layer);
     }
 
     private static IEnumerable<long> Children(Dictionary<long, LayerInfo> layers, long folderMainId)
@@ -327,8 +355,8 @@ internal static class ClipStudioAnimationDecoder
             return;
         }
 
-        var dx = layer.OffsetX - layer.RenderOffscreenOffsetX;
-        var dy = layer.OffsetY - layer.RenderOffscreenOffsetY;
+        var dx = layer.OffsetX + layer.RenderOffscreenOffsetX;
+        var dy = layer.OffsetY + layer.RenderOffscreenOffsetY;
         var opacity = layer.Opacity;
         var src = raster.Rgba;
         var sw = raster.Width;
@@ -391,6 +419,215 @@ internal static class ClipStudioAnimationDecoder
             }
         }
     }
+
+
+    private static Dictionary<long, string> ReadVectorExternalIds(SqliteConnection connection)
+    {
+        var map = new Dictionary<long, string>();
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT LayerId, VectorData FROM VectorObjectList;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.IsDBNull(0) || reader.IsDBNull(1))
+                {
+                    continue;
+                }
+
+                var key = GetExternalKey(reader.GetValue(1));
+                if (!string.IsNullOrEmpty(key))
+                {
+                    map[Convert.ToInt64(reader.GetValue(0))] = key;
+                }
+            }
+        }
+        catch (SqliteException)
+        {
+            // Older CLIP files have no vector table.
+        }
+
+        return map;
+    }
+
+    private static List<List<VectorPoint>> ParseVectorStrokes(byte[] body)
+    {
+        var strokes = new List<List<VectorPoint>>();
+        var offset = 0;
+        while (offset + 20 <= body.Length)
+        {
+            var headerSize = ReadU32Be(body, offset);
+            var pointSize = ReadU32Be(body, offset + 8);
+            var count = ReadU32Be(body, offset + 16);
+            if (headerSize is not (76 or 88 or 92 or 96)
+                || pointSize is not (88 or 104 or 120)
+                || count > 200_000
+                || offset + headerSize > body.Length)
+            {
+                break;
+            }
+
+            var points = new List<VectorPoint>((int)count);
+            var cursor = offset + (int)headerSize;
+            for (var i = 0; i < count; i++)
+            {
+                if (cursor + pointSize > body.Length)
+                {
+                    break;
+                }
+
+                var x = ReadF64Be(body, cursor);
+                var y = ReadF64Be(body, cursor + 8);
+                double? cx = null;
+                double? cy = null;
+                if (pointSize >= 104 && cursor + 104 <= body.Length)
+                {
+                    cx = ReadF64Be(body, cursor + 88);
+                    cy = ReadF64Be(body, cursor + 96);
+                }
+
+                points.Add(new VectorPoint(x, y, cx, cy));
+                cursor += (int)pointSize;
+            }
+
+            strokes.Add(points);
+            offset += (int)headerSize + (int)count * (int)pointSize;
+        }
+
+        return strokes;
+    }
+
+    private static void DrawVectorLayer(
+        byte[] canvas,
+        int canvasW,
+        int canvasH,
+        List<List<VectorPoint>>? strokes,
+        LayerInfo layer)
+    {
+        if (strokes is null || strokes.Count == 0 || layer.Opacity <= 0)
+        {
+            return;
+        }
+
+        var dx = layer.OffsetX + layer.RenderOffscreenOffsetX;
+        var dy = layer.OffsetY + layer.RenderOffscreenOffsetY;
+        var alpha = layer.Opacity >= 256 ? (byte)255 : (byte)Math.Clamp(layer.Opacity * 255 / 256, 0, 255);
+        foreach (var stroke in strokes)
+        {
+            if (stroke.Count == 0)
+            {
+                continue;
+            }
+
+            if (stroke.Count == 1)
+            {
+                Stamp(canvas, canvasW, canvasH, stroke[0].X + dx, stroke[0].Y + dy, alpha);
+                continue;
+            }
+
+            var prevX = stroke[0].X;
+            var prevY = stroke[0].Y;
+            for (var i = 0; i < stroke.Count - 1; i++)
+            {
+                var a = stroke[i];
+                var b = stroke[i + 1];
+                if (a.ControlX is double cx
+                    && a.ControlY is double cy
+                    && double.IsFinite(cx)
+                    && double.IsFinite(cy)
+                    && Math.Abs(cx) < 10000
+                    && Math.Abs(cy) < 10000)
+                {
+                    const int steps = 8;
+                    for (var step = 1; step <= steps; step++)
+                    {
+                        var t = step / (double)steps;
+                        var u = 1 - t;
+                        var x = u * u * a.X + 2 * u * t * cx + t * t * b.X;
+                        var y = u * u * a.Y + 2 * u * t * cy + t * t * b.Y;
+                        DrawSegment(canvas, canvasW, canvasH, prevX + dx, prevY + dy, x + dx, y + dy, alpha);
+                        prevX = x;
+                        prevY = y;
+                    }
+                }
+                else
+                {
+                    DrawSegment(canvas, canvasW, canvasH, prevX + dx, prevY + dy, b.X + dx, b.Y + dy, alpha);
+                    prevX = b.X;
+                    prevY = b.Y;
+                }
+            }
+        }
+    }
+
+    private static void DrawSegment(
+        byte[] canvas,
+        int canvasW,
+        int canvasH,
+        double x0,
+        double y0,
+        double x1,
+        double y1,
+        byte alpha)
+    {
+        var steps = (int)Math.Ceiling(Math.Max(Math.Abs(x1 - x0), Math.Abs(y1 - y0)));
+        if (steps < 1)
+        {
+            Stamp(canvas, canvasW, canvasH, x0, y0, alpha);
+            return;
+        }
+
+        for (var i = 0; i <= steps; i++)
+        {
+            var t = i / (double)steps;
+            Stamp(canvas, canvasW, canvasH, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, alpha);
+        }
+    }
+
+    private static void Stamp(byte[] canvas, int canvasW, int canvasH, double x, double y, byte alpha)
+    {
+        var px = (int)Math.Round(x);
+        var py = (int)Math.Round(y);
+        for (var oy = 0; oy <= 1; oy++)
+        {
+            for (var ox = 0; ox <= 1; ox++)
+            {
+                var cx = px + ox;
+                var cy = py + oy;
+                if ((uint)cx >= (uint)canvasW || (uint)cy >= (uint)canvasH)
+                {
+                    continue;
+                }
+
+                var di = (cy * canvasW + cx) * 4;
+                if (alpha >= 255 || canvas[di + 3] == 0)
+                {
+                    canvas[di] = 20;
+                    canvas[di + 1] = 20;
+                    canvas[di + 2] = 20;
+                    canvas[di + 3] = alpha;
+                    continue;
+                }
+
+                var srcA = alpha;
+                var dstA = canvas[di + 3];
+                var outA = srcA + dstA * (255 - srcA) / 255;
+                if (outA == 0)
+                {
+                    continue;
+                }
+
+                canvas[di] = (byte)((20 * srcA + canvas[di] * dstA * (255 - srcA) / 255) / outA);
+                canvas[di + 1] = (byte)((20 * srcA + canvas[di + 1] * dstA * (255 - srcA) / 255) / outA);
+                canvas[di + 2] = (byte)((20 * srcA + canvas[di + 2] * dstA * (255 - srcA) / 255) / outA);
+                canvas[di + 3] = (byte)outA;
+            }
+        }
+    }
+
+    private static double ReadF64Be(byte[] data, int offset) =>
+        BitConverter.Int64BitsToDouble((long)ReadU64Be(data, offset));
 
     private static LayerRaster? DecodeLayerRaster(
         SqliteConnection connection,
@@ -1256,4 +1493,6 @@ internal static class ClipStudioAnimationDecoder
     private sealed record TileData(int Index, byte[] Parameters, byte[]? Pixels);
 
     private sealed record LayerRaster(int Width, int Height, byte[] Rgba);
+
+    private readonly record struct VectorPoint(double X, double Y, double? ControlX, double? ControlY);
 }

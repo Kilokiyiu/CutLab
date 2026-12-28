@@ -12,7 +12,9 @@ public partial class MainWindowViewModel
     private DispatcherTimer? _sequenceTimer;
     private List<PreviewRowViewModel> _sequenceFrames = [];
     private int _sequenceIndex;
-    private string? _activeDrawingCutKey;
+    private (string ProjectId, string CutKey, string SourcePath)? _activeDrawing;
+    private long _drawingSelectionVersion;
+    private Task _pendingDrawingWrite = Task.CompletedTask;
     private bool _suppressPreviewSelectionEvents;
 
     public ObservableCollection<DrawingStrokeViewModel> CurrentDrawingStrokes { get; } = [];
@@ -44,7 +46,14 @@ public partial class MainWindowViewModel
             StopSequencePlaybackInternal();
         }
 
+        NotifyDrawingCommandsChanged();
+    }
+
+    private void NotifyDrawingCommandsChanged()
+    {
         ToggleDrawModeCommand.NotifyCanExecuteChanged();
+        ClearDrawingCommand.NotifyCanExecuteChanged();
+        UndoDrawingStrokeCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnIsSequencePlayingChanged(bool value)
@@ -66,28 +75,29 @@ public partial class MainWindowViewModel
     [RelayCommand(CanExecute = nameof(CanEditDrawing))]
     private void ClearDrawing()
     {
+        if (!CanEditDrawing() || CurrentDrawingStrokes.Count == 0)
+        {
+            return;
+        }
+
         CurrentDrawingStrokes.Clear();
-        _ = SaveActiveDrawingAsync();
-        StatusMessage = "已清除当前镜头的绘制标注。";
+        _ = SaveActiveDrawingAsync("已清除当前镜头的绘制标注。");
     }
 
     [RelayCommand(CanExecute = nameof(CanEditDrawing))]
     private void UndoDrawingStroke()
     {
-        if (CurrentDrawingStrokes.Count == 0)
+        if (!CanEditDrawing() || CurrentDrawingStrokes.Count == 0)
         {
             return;
         }
 
         CurrentDrawingStrokes.RemoveAt(CurrentDrawingStrokes.Count - 1);
-        _ = SaveActiveDrawingAsync();
-        StatusMessage = "已撤销上一笔绘制。";
+        _ = SaveActiveDrawingAsync("已撤销上一笔绘制。");
     }
 
-    public async Task HandleDrawingStrokesChangedAsync()
-    {
-        await SaveActiveDrawingAsync();
-    }
+    public Task HandleDrawingStrokesChangedAsync() =>
+        CurrentDrawingStrokes.Count > 0 ? SaveActiveDrawingAsync() : Task.CompletedTask;
 
     [RelayCommand(CanExecute = nameof(CanToggleSequencePlayback))]
     private void ToggleSequencePlayback()
@@ -116,60 +126,117 @@ public partial class MainWindowViewModel
         }
     }
 
-    private bool CanToggleDrawMode() => !IsBusy && HasPreviewImage;
+    private bool CanToggleDrawMode() => !IsBusy && HasPreviewImage && _activeDrawing is not null;
 
-    private bool CanEditDrawing() => !IsBusy && IsDrawModeEnabled && _activeDrawingCutKey is not null;
+    private bool CanEditDrawing() => !IsBusy && IsDrawModeEnabled && _activeDrawing is not null;
 
-    private bool CanToggleSequencePlayback() => !IsBusy && _currentSessionId is not null;
+    private bool CanToggleSequencePlayback() => !IsBusy && PreviewItems.Count > 0;
 
     private bool CanStepSequence() => !IsBusy && (_sequenceFrames.Count > 0 || PreviewItems.Count > 0);
 
     private async Task LoadDrawingForCurrentCutAsync(PreviewRowViewModel? row)
     {
-        await SaveActiveDrawingAsync();
-
+        // 切镜只读取标注。加载中的空画布不代表用户清空了笔迹。
+        var version = ++_drawingSelectionVersion;
+        var resumeDrawing = IsDrawModeEnabled;
+        IsDrawModeEnabled = false;
+        _activeDrawing = null;
         CurrentDrawingStrokes.Clear();
-        _activeDrawingCutKey = row?.HasCutId == true ? row.CutId : null;
+        NotifyDrawingCommandsChanged();
 
-        if (_activeDrawingCutKey is null || _currentProjectId is null)
+        if (row?.HasCutId != true || _currentProjectId is not { } projectId || IsSequencePlaying)
         {
             return;
         }
 
-        var document = await _cutDrawingStore.LoadAsync(_currentProjectId.Value.ToString(), _activeDrawingCutKey);
-        if (document?.Strokes is null)
+        // 快速回到同一张卡时也要等最后一笔写完，不能读到保存前的版本。
+        await _pendingDrawingWrite;
+        if (version != _drawingSelectionVersion)
         {
             return;
         }
 
-        foreach (var stroke in document.Strokes)
+        var owner = projectId.ToString();
+        CutDrawingDocument? document;
+        try
         {
-            CurrentDrawingStrokes.Add(DrawingStrokeViewModel.FromData(stroke));
+            document = await _cutDrawingStore.LoadAsync(owner, row.CutId);
         }
+        catch (Exception ex)
+        {
+            if (version == _drawingSelectionVersion)
+            {
+                StatusMessage = $"读取 {row.CutId} 的标注失败：{ex.Message}";
+            }
+
+            return;
+        }
+
+        if (version != _drawingSelectionVersion || _currentProjectId != projectId)
+        {
+            return;
+        }
+
+        if (document?.Strokes is not null)
+        {
+            foreach (var stroke in document.Strokes)
+            {
+                CurrentDrawingStrokes.Add(DrawingStrokeViewModel.FromData(stroke));
+            }
+        }
+
+        _activeDrawing = (owner, row.CutId, row.FullPath);
+        IsDrawModeEnabled = resumeDrawing;
+        NotifyDrawingCommandsChanged();
     }
 
-    private async Task SaveActiveDrawingAsync()
+    private Task SaveActiveDrawingAsync(string? successMessage = null)
     {
-        if (_activeDrawingCutKey is null || _currentProjectId is null)
+        if (_activeDrawing is not { } drawing)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        if (CurrentDrawingStrokes.Count == 0)
+        // 在等待前固定归属和笔迹快照，后续切换项目不会改变这次写入的目标。
+        var document = new CutDrawingDocument
         {
-            await _cutDrawingStore.DeleteAsync(_currentProjectId.Value.ToString(), _activeDrawingCutKey);
-            return;
-        }
+            CutKey = drawing.CutKey,
+            SourceFilePath = drawing.SourcePath,
+            Strokes = CurrentDrawingStrokes.Select(stroke => stroke.ToData()).ToList()
+        };
+        _pendingDrawingWrite = WriteDrawingAsync(
+            _pendingDrawingWrite, drawing.ProjectId, document, _drawingSelectionVersion, successMessage);
+        return _pendingDrawingWrite;
+    }
 
-        var row = PreviewItems.FirstOrDefault(item => item.CutId == _activeDrawingCutKey);
-        await _cutDrawingStore.SaveAsync(
-            _currentProjectId.Value.ToString(),
-            new CutDrawingDocument
+    private async Task WriteDrawingAsync(
+        Task previousWrite,
+        string projectId,
+        CutDrawingDocument document,
+        long version,
+        string? successMessage)
+    {
+        await previousWrite;
+        try
+        {
+            if (document.Strokes.Count == 0)
             {
-                CutKey = _activeDrawingCutKey,
-                SourceFilePath = row?.FullPath,
-                Strokes = CurrentDrawingStrokes.Select(stroke => stroke.ToData()).ToList()
-            });
+                await _cutDrawingStore.DeleteAsync(projectId, document.CutKey);
+            }
+            else
+            {
+                await _cutDrawingStore.SaveAsync(projectId, document);
+            }
+
+            if (version == _drawingSelectionVersion && successMessage is not null)
+            {
+                StatusMessage = successMessage;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"保存项目 {projectId} 的 {document.CutKey} 标注失败：{ex.Message}";
+        }
     }
 
     private void StartSequencePlaybackInternal()
@@ -177,11 +244,12 @@ public partial class MainWindowViewModel
         _sequenceFrames = BuildSequenceFrames();
         if (_sequenceFrames.Count == 0)
         {
-            StatusMessage = "没有可序列播放的图片镜头。请先扫描并确保有已识别卡号的图片。";
+            StatusMessage = "没有可序列播放的图片或 CLIP 动画。请先扫描；未识别卡号的 .clip 也可直接播放。";
             return;
         }
 
         IsDrawModeEnabled = false;
+        _ = LoadDrawingForCurrentCutAsync(null);
         IsSequencePlaying = true;
         _sequenceIndex = 0;
         ShowSequenceFrame(_sequenceIndex);
@@ -216,9 +284,14 @@ public partial class MainWindowViewModel
             _sequenceTimer.Tick -= OnSequenceTick;
         }
 
+        var wasPlaying = IsSequencePlaying;
         IsSequencePlaying = false;
         _suppressPreviewSelectionEvents = false;
         SequenceStatusText = string.Empty;
+        if (wasPlaying)
+        {
+            _ = LoadDrawingForCurrentCutAsync(SelectedPreviewRow);
+        }
     }
 
     private void OnSequenceTick(object? sender, EventArgs e)
@@ -261,19 +334,24 @@ public partial class MainWindowViewModel
         PreviewCaption = $"序列播放 · {SequenceStatusText} · {frame.Source}";
     }
 
-    private List<PreviewRowViewModel> BuildSequenceFrames()
+    private List<PreviewRowViewModel> BuildSequenceFrames() =>
+        BuildSequenceFramesFrom(PreviewItems);
+
+    private List<PreviewRowViewModel> BuildSequenceFramesFrom(IEnumerable<PreviewRowViewModel> sourceRows)
     {
         var frames = new List<PreviewRowViewModel>();
-        var groups = PreviewItems
+        // Recognized cuts keep cut-number order. Unrecognized .clip files are still
+        // playable (grouped by path) so CLIP Studio animations without a cut id work.
+        var groups = sourceRows
             .Where(row => row.IsImage
-                          && row.HasCutId
                           && !row.IsPlaceholder
-                          && File.Exists(row.FullPath))
-            .GroupBy(row => row.ParsedCut ?? new CutNumber(0, 0, row.ReorderCut ?? int.MaxValue))
-            .OrderBy(group => group.Key.Episode)
-            .ThenBy(group => group.Key.Scene)
-            .ThenBy(group => group.Key.Cut)
-            .ThenBy(group => group.Key.InsertSuffix ?? string.Empty);
+                          && File.Exists(row.FullPath)
+                          && (row.HasCutId || ImagePreviewSupport.IsClipFile(row.FullPath)))
+            .GroupBy(row => row.HasCutId
+                ? $"cut:{row.ParsedCut?.Episode}:{row.ParsedCut?.Scene}:{row.ParsedCut?.Cut}:{row.ParsedCut?.InsertSuffix}:{row.ReorderCut}"
+                : $"clip:{row.FullPath}")
+            .OrderBy(group => group.Key.StartsWith("cut:", StringComparison.Ordinal) ? 0 : 1)
+            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
 
         foreach (var group in groups)
         {

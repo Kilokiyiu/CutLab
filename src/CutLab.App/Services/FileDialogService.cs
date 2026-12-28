@@ -132,4 +132,24 @@ public sealed class FileDialogService : IFileDialogService
 
         return file?.Path.LocalPath;
     }
+
+    public async Task<string?> OpenAnyFileAsync(string title, IReadOnlyList<string> patterns)
+    {
+        if (_owner is null)
+        {
+            return null;
+        }
+
+        var files = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("素材文件") { Patterns = patterns.ToList() }
+            ]
+        });
+
+        return files.Count > 0 ? files[0].Path.LocalPath : null;
+    }
 }

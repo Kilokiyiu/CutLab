@@ -36,6 +36,7 @@ sealed class Program
         services.AddInfrastructure();
         services.AddSingleton<ICutDrawingStore, JsonCutDrawingStore>();
         services.AddSingleton<IUserPreferencesStore, JsonUserPreferencesStore>();
+        services.AddSingleton<ICutCatalogStore, JsonCutCatalogStore>();
         services.AddSingleton<IFileDialogService, FileDialogService>();
         services.AddSingleton<IWindowService, WindowService>();
         services.AddTransient<MainWindowViewModel>();

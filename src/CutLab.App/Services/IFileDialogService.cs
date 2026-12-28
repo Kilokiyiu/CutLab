@@ -15,4 +15,6 @@ public interface IFileDialogService
     Task<string?> OpenProjectConfigFileAsync();
 
     Task<string?> SaveMissingCutsFileAsync(string suggestedFileName);
+
+    Task<string?> OpenAnyFileAsync(string title, IReadOnlyList<string> patterns);
 }

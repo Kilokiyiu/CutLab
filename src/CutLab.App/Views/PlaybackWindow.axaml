@@ -1,0 +1,39 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:CutLab.App.ViewModels"
+        x:Class="CutLab.App.Views.PlaybackWindow"
+        x:DataType="vm:PlaybackWindowViewModel"
+        Title="{Binding Title}"
+        Width="960"
+        Height="720"
+        MinWidth="640"
+        MinHeight="480"
+        Background="#111111"
+        WindowStartupLocation="CenterOwner">
+
+  <Grid RowDefinitions="*,Auto,Auto">
+    <Border Grid.Row="0" Background="#000000" Margin="8">
+      <Image Source="{Binding CurrentFrame}"
+             Stretch="Uniform"
+             HorizontalAlignment="Center"
+             VerticalAlignment="Center"/>
+    </Border>
+
+    <StackPanel Grid.Row="1"
+                Orientation="Horizontal"
+                HorizontalAlignment="Center"
+                Spacing="8"
+                Margin="8">
+      <Button Classes="toolbar-btn" Content="上一帧" Command="{Binding PreviousFrameCommand}"/>
+      <Button Classes="toolbar-btn primary" Content="播放 / 暂停" Command="{Binding TogglePlayCommand}"/>
+      <Button Classes="toolbar-btn" Content="下一帧" Command="{Binding NextFrameCommand}"/>
+      <Button Classes="toolbar-btn" Content="停止" Command="{Binding StopCommand}"/>
+    </StackPanel>
+
+    <TextBlock Grid.Row="2"
+               Text="{Binding StatusText}"
+               Foreground="#DDDDDD"
+               HorizontalAlignment="Center"
+               Margin="8,4,8,12"/>
+  </Grid>
+</Window>

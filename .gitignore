@@ -12,3 +12,7 @@ dist/
 docs/PROJECT_PLAN.md
 docs/PROGRESS.md
 docs/COLLAB_PLAN.md
+
+# Local workspace and session handoff
+/local/
+/STATE.md

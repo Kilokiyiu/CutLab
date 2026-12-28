@@ -63,6 +63,11 @@ public sealed class PreviewDrawingCanvas : Control
     {
         base.OnPropertyChanged(change);
 
+        if (change.Property == StrokesProperty || (change.Property == IsDrawModeProperty && !IsDrawMode))
+        {
+            CancelActiveStroke();
+        }
+
         if (change.Property == StrokesProperty)
         {
             if (change.OldValue is INotifyCollectionChanged oldCollection)
@@ -79,8 +84,21 @@ public sealed class PreviewDrawingCanvas : Control
         }
     }
 
-    private void OnStrokesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+    private void OnStrokesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            CancelActiveStroke();
+        }
+
         InvalidateVisual();
+    }
+
+    private void CancelActiveStroke()
+    {
+        _isDrawing = false;
+        _activeStroke.Clear();
+    }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {

@@ -24,6 +24,13 @@
 
         Background="#FFFFFF">
 
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoEditCommand}"/>
+        <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoEditCommand}"/>
+        <KeyBinding Gesture="Ctrl+Shift+Z" Command="{Binding RedoEditCommand}"/>
+    </Window.KeyBindings>
+
+
 
 
     <Design.DataContext>
@@ -101,10 +108,13 @@
                 <MenuItem Header="生成预览视频" Command="{Binding GeneratePreviewVideoCommand}"/>
 
                 <MenuItem Header="序列播放" Command="{Binding ToggleSequencePlaybackCommand}"/>
+                <MenuItem Header="独立播放窗口" Command="{Binding OpenPlaybackWindowCommand}"/>
 
                 <Separator/>
 
-                <MenuItem Header="撤销上次操作" Command="{Binding UndoCommand}"/>
+                <MenuItem Header="撤销 (Ctrl+Z)" Command="{Binding UndoEditCommand}"/>
+                <MenuItem Header="重做 (Ctrl+Y)" Command="{Binding RedoEditCommand}"/>
+                <MenuItem Header="撤销上次文件操作" Command="{Binding UndoCommand}"/>
 
             </MenuItem>
 
@@ -145,6 +155,7 @@
                     <Button Classes="toolbar-btn" Content="重命名" Command="{Binding ExecuteRenameCommand}"/>
 
                     <Button Classes="toolbar-btn" Content="插卡" Command="{Binding InsertCutCommand}"/>
+                    <Button Classes="toolbar-btn" Content="新建卡" Command="{Binding AddCutCommand}"/>
 
                     <Button Classes="toolbar-btn primary" Content="自动编号" Command="{Binding BatchAutoNumberCommand}"/>
 
@@ -165,6 +176,7 @@
                     <Button Classes="toolbar-btn" Content="预览视频" Command="{Binding GeneratePreviewVideoCommand}"/>
 
                     <Button Classes="toolbar-btn" Content="序列播放" Command="{Binding ToggleSequencePlaybackCommand}"/>
+                    <Button Classes="toolbar-btn primary" Content="独立播放" Command="{Binding OpenPlaybackWindowCommand}"/>
 
                     <Border Classes="toolbar-separator"/>
 
@@ -206,6 +218,8 @@
 
                                      Text="{Binding SourcePath}"
 
+                                     IsEnabled="{Binding !IsBusy}"
+
                                      TextWrapping="Wrap"
 
                                      MinHeight="32"/>
@@ -236,7 +250,9 @@
 
                             <CheckBox Content="含子目录"
 
-                                      IsChecked="{Binding ScanRecursive}"/>
+                                      IsChecked="{Binding ScanRecursive}"
+
+                                      IsEnabled="{Binding !IsBusy}"/>
 
                             <CheckBox Content="仅预览（不执行重命名/归档）"
 
@@ -278,7 +294,55 @@
 
 
 
+                        
                         <Border Classes="section-header">
+                            <TextBlock Text="集 / 场 / 卡"/>
+                        </Border>
+                        <StackPanel Margin="12,10" Spacing="8">
+                            <TreeView ItemsSource="{Binding HierarchyRoots}"
+                                      SelectedItem="{Binding SelectedHierarchyNode}"
+                                      MinHeight="160"
+                                      MaxHeight="260">
+                                <TreeView.Styles>
+                                    <Style Selector="TreeViewItem">
+                                        <Setter Property="IsExpanded" Value="True"/>
+                                    </Style>
+                                </TreeView.Styles>
+                                <TreeView.ItemTemplate>
+                                    <TreeDataTemplate ItemsSource="{Binding Children}">
+                                        <TextBlock Text="{Binding DisplayTitle}"/>
+                                    </TreeDataTemplate>
+                                </TreeView.ItemTemplate>
+                            </TreeView>
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                <Button Grid.Column="0" Classes="toolbar-btn" Content="新建卡" Command="{Binding AddCutCommand}"/>
+                                <Button Grid.Column="1" Classes="toolbar-btn" Content="移除卡" Command="{Binding RemoveSelectedCutCommand}"/>
+                            </Grid>
+                        </StackPanel>
+
+                        <Border Classes="section-header">
+                            <TextBlock Text="当前卡编辑"/>
+                        </Border>
+                        <StackPanel Margin="12,10" Spacing="8" IsEnabled="{Binding HasSelectedCut}">
+                            <TextBox PlaceholderText="说明 / 备注"
+                                     AcceptsReturn="True"
+                                     Height="64"
+                                     TextWrapping="Wrap"
+                                     Text="{Binding SelectedCutNote}"/>
+                            <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
+                                <TextBox Grid.Column="0" PlaceholderText="集" Text="{Binding SelectedCutEpisodeText}"/>
+                                <TextBox Grid.Column="1" PlaceholderText="场" Text="{Binding SelectedCutSceneText}"/>
+                                <TextBox Grid.Column="2" PlaceholderText="卡号" Text="{Binding SelectedCutNumberText}"/>
+                            </Grid>
+                            <TextBox PlaceholderText="卡 ID" Text="{Binding SelectedCutIdText}"/>
+                            <TextBox PlaceholderText="素材路径" Text="{Binding SelectedCutSourcePath}" TextWrapping="Wrap"/>
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                <Button Grid.Column="0" Classes="toolbar-btn" Content="选文件" Command="{Binding PickCutSourceFileCommand}"/>
+                                <Button Grid.Column="1" Classes="toolbar-btn primary" Content="保存卡" Command="{Binding SaveSelectedCutEditsCommand}"/>
+                            </Grid>
+                        </StackPanel>
+
+<Border Classes="section-header">
 
                             <TextBlock Text="编号 / 插卡"/>
 
@@ -712,7 +776,7 @@
                                  HorizontalAlignment="Stretch"
                                  VerticalAlignment="Stretch"
 
-                                 ItemsSource="{Binding PreviewItems}"
+                                 ItemsSource="{Binding VisiblePreviewItems}"
 
                                  SelectedItem="{Binding SelectedPreviewRow}"
 
@@ -822,7 +886,7 @@
 
                                         <TextBlock Grid.Column="7"
 
-                                                   Text="{Binding Message}"
+                                                   Text="{Binding NoteDisplay}"
 
                                                    Foreground="#666666"
 

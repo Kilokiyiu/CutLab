@@ -17,6 +17,8 @@ public interface IWindowService
     Task<NewProjectDialogResult?> ShowNewProjectAsync();
 
     Task<bool> ConfirmAsync(string title, string message);
+
+    void ShowPlaybackWindow(IReadOnlyList<PreviewRowViewModel> frames, string title);
 }
 
 public sealed class WindowService : IWindowService
@@ -82,6 +84,24 @@ public sealed class WindowService : IWindowService
 
         var result = await dialog.ShowDialog<bool?>(_owner);
         return result == true;
+    }
+
+    public void ShowPlaybackWindow(IReadOnlyList<PreviewRowViewModel> frames, string title)
+    {
+        var viewModel = new PlaybackWindowViewModel();
+        viewModel.LoadFrames(frames, title);
+        var window = new PlaybackWindow
+        {
+            DataContext = viewModel
+        };
+        if (_owner is not null)
+        {
+            window.Show(_owner);
+        }
+        else
+        {
+            window.Show();
+        }
     }
 
     private static Control BuildConfirmContent(string message, Action<bool> close)
