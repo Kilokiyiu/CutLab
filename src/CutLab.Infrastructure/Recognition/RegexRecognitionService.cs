@@ -13,7 +13,8 @@ public sealed partial class RegexRecognitionService : IRecognitionService
         int? fallbackEpisode = null,
         int? fallbackScene = null)
     {
-        var nameWithoutExtension = Path.GetFileNameWithoutExtension(fileName);
+        // 资源管理器改名时容易误带首尾空格，肉眼不可见；只影响匹配，不改磁盘文件名。
+        var nameWithoutExtension = Path.GetFileNameWithoutExtension(fileName).Trim();
         var suffixes = MergeTypeSuffixes(defaultConvention.TypeSuffixes);
         var episodeFallback = fallbackEpisode is > 0 ? fallbackEpisode.Value : 1;
         var sceneFallback = fallbackScene is > 0 ? fallbackScene.Value : 1;

@@ -58,6 +58,8 @@ public class BatchAutoNumberUnrecognizedHandlerTests
             var preview = await handler.HandleAsync(new BatchAutoNumberUnrecognizedCommand(
                 projectId,
                 scanResult.Value!.SessionId,
+                Episode: 1,
+                Scene: 1,
                 StartCutNumber: 1,
                 DefaultAssetType: AssetType.Keyframe,
                 DryRun: true));
@@ -76,6 +78,8 @@ public class BatchAutoNumberUnrecognizedHandlerTests
             var result = await handler.HandleAsync(new BatchAutoNumberUnrecognizedCommand(
                 projectId,
                 scanResult.Value!.SessionId,
+                Episode: 1,
+                Scene: 1,
                 StartCutNumber: 1,
                 DefaultAssetType: AssetType.Keyframe,
                 DryRun: false));

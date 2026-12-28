@@ -330,19 +330,30 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        var operationScene = ResolveOperationScene();
+        if (operationScene is null)
+        {
+            StatusMessage = SceneRequiredMessage;
+            return;
+        }
+
+        var (episode, scene) = operationScene.Value;
         var targetIndex = AdjustReorderTargetIndex(movedCut, targetIndexInOriginal);
         if (!WouldReorderChange(movedCut, targetIndexInOriginal))
         {
             return;
         }
 
+        var sceneLabel = FormatSceneLabel(episode, scene);
         await RunOperationAsync(
-            DryRunOnly ? $"正在预览卡号重排 C{movedCut:D3}..." : $"正在调整卡号 C{movedCut:D3}...",
+            DryRunOnly ? $"正在预览{sceneLabel}卡号重排 C{movedCut:D3}..." : $"正在调整{sceneLabel}卡号 C{movedCut:D3}...",
             async progress =>
         {
             var preview = await _reorderCutsHandler.HandleAsync(new ReorderCutsCommand(
                 _currentProjectId.Value,
                 _currentSessionId.Value,
+                episode,
+                scene,
                 movedCut,
                 targetIndex,
                 DryRun: true,
@@ -353,14 +364,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return preview.Error ?? "卡号重排预览失败。";
             }
 
-            var catalogBeforePreview = PreviewItems.ToList();
-            PreviewItems.Clear();
-            foreach (var item in preview.Value.Items)
-            {
-                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
-            }
-
-            ReattachCatalogIdentity(catalogBeforePreview);
+            ApplyRenamePlanToRows(preview.Value.Items);
 
             if (preview.Value.ReadyCount == 0)
             {
@@ -369,12 +373,12 @@ public partial class MainWindowViewModel : ViewModelBase
 
             if (DryRunOnly)
             {
-                return $"卡号重排预览：将重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
+                return $"{sceneLabel}卡号重排预览：将重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
             }
 
             var confirmed = await _windowService.ConfirmAsync(
                 "确认卡号重排",
-                $"将按新顺序重命名 {preview.Value.ReadyCount} 个文件，是否继续？");
+                $"将按新顺序重命名{sceneLabel}的 {preview.Value.ReadyCount} 个文件，其他场不受影响，是否继续？");
             if (!confirmed)
             {
                 return "已取消卡号重排。";
@@ -384,6 +388,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 new ReorderCutsCommand(
                     _currentProjectId.Value,
                     _currentSessionId.Value,
+                    episode,
+                    scene,
                     movedCut,
                     targetIndex,
                     DryRun: false,
@@ -396,7 +402,7 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             await RescanAsync();
-            return $"卡号重排完成：重命名 {result.Value.RenamedCount} 个文件。";
+            return $"{sceneLabel}卡号重排完成：重命名 {result.Value.RenamedCount} 个文件。";
         });
     }
 
@@ -440,6 +446,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public string BuildReorderDragHint(int movedCut, int targetIndexInOriginal, bool insertAfter, int? anchorCut)
     {
+        if (ResolveOperationScene() is null)
+        {
+            return "请先在左侧选择一个场，再拖动调整卡号";
+        }
+
         var original = GetOrderedCuts();
         if (original.Count == 0 || !original.Contains(movedCut))
         {
@@ -481,13 +492,82 @@ public partial class MainWindowViewModel : ViewModelBase
         ReorderDragHint = string.Empty;
     }
 
-    private IReadOnlyList<int> GetOrderedCuts() =>
-        PreviewItems
-            .Where(row => row.ReorderCut.HasValue)
-            .Select(row => row.ReorderCut!.Value)
+    private const string SceneRequiredMessage = "项目包含多个场，请先在左侧选择要操作的场。";
+
+    // 与重排、插卡计划使用同一范围：目标场中磁盘上有文件的卡。
+    private IReadOnlyList<int> GetOrderedCuts()
+    {
+        if (ResolveOperationScene() is not { } operationScene)
+        {
+            return [];
+        }
+
+        return PreviewItems
+            .Where(row => IsSceneFileRow(row, operationScene.Episode, operationScene.Scene))
+            .Select(row => row.ParsedCut!.Value.Cut)
             .Distinct()
             .OrderBy(cut => cut)
             .ToList();
+    }
+
+    private (int Episode, int Scene)? ResolveOperationScene()
+    {
+        if (SelectedHierarchyNode is { Kind: HierarchyNodeKind.Scene, Episode: int episode, Scene: int scene })
+        {
+            return (episode, scene);
+        }
+
+        var scenes = PreviewItems
+            .Where(row => row.ParsedCut is not null && !row.IsPlaceholder && !string.IsNullOrWhiteSpace(row.FullPath))
+            .Select(row => (row.ParsedCut!.Value.Episode, row.ParsedCut!.Value.Scene))
+            .Distinct()
+            .Take(2)
+            .ToList();
+        return scenes.Count == 1 ? scenes[0] : null;
+    }
+
+    private static bool IsSceneFileRow(PreviewRowViewModel row, int episode, int scene) =>
+        row.ParsedCut is { } cut
+        && cut.Episode == episode
+        && cut.Scene == scene
+        && !row.IsPlaceholder
+        && !string.IsNullOrWhiteSpace(row.FullPath);
+
+    private static string FormatSceneLabel(int episode, int scene) => $"第 {episode} 集第 {scene} 场";
+
+    // 预览只替换计划涉及的行，其他场的行、备注和手动修改保持原样。
+    private void ApplyRenamePlanToRows(IReadOnlyList<RenamePlanItem> items)
+    {
+        var catalogBeforePreview = PreviewItems.ToList();
+        var planByPath = items
+            .GroupBy(item => item.SourcePath.Value, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+        _suppressVisibleRebuild = true;
+        try
+        {
+            for (var index = 0; index < PreviewItems.Count; index++)
+            {
+                var row = PreviewItems[index];
+                if (!string.IsNullOrWhiteSpace(row.FullPath)
+                    && planByPath.Remove(row.FullPath, out var item))
+                {
+                    PreviewItems[index] = PreviewRowViewModel.FromRename(item);
+                }
+            }
+
+            foreach (var item in planByPath.Values)
+            {
+                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
+            }
+        }
+        finally
+        {
+            _suppressVisibleRebuild = false;
+        }
+
+        ReattachCatalogIdentity(catalogBeforePreview);
+    }
 
     public AssetType[] AvailableAssetTypes { get; } = Enum.GetValues<AssetType>();
 
@@ -864,11 +944,22 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        await RunOperationAsync("正在执行插卡重命名...", async progress =>
+        var operationScene = ResolveOperationScene();
+        if (operationScene is null)
+        {
+            StatusMessage = SceneRequiredMessage;
+            return;
+        }
+
+        var (episode, scene) = operationScene.Value;
+        var sceneLabel = FormatSceneLabel(episode, scene);
+        await RunOperationAsync($"正在{sceneLabel}执行插卡重命名...", async progress =>
         {
             var preview = await _insertCutHandler.HandleAsync(new InsertCutCommand(
                 _currentProjectId.Value,
                 _currentSessionId.Value,
+                episode,
+                scene,
                 InsertAfterCut,
                 InsertAssetType,
                 InsertUnrecognizedOnly,
@@ -884,12 +975,12 @@ public partial class MainWindowViewModel : ViewModelBase
 
             if (DryRunOnly)
             {
-                return $"插卡预览：新建 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
+                return $"{sceneLabel}插卡预览：新建 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
             }
 
             var insertConfirmed = await _windowService.ConfirmAsync(
                 "确认插卡",
-                $"将新建镜位 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，并重命名 {preview.Value.ReadyCount} 个文件，是否继续？");
+                $"将在{sceneLabel}新建镜位 {preview.Value.InsertCutNumber}，后移本场 {preview.Value.ShiftedCount} 镜，并重命名 {preview.Value.ReadyCount} 个文件，其他场不受影响，是否继续？");
             if (!insertConfirmed)
             {
                 return "已取消插卡。";
@@ -901,6 +992,8 @@ public partial class MainWindowViewModel : ViewModelBase
                     new InsertCutCommand(
                         _currentProjectId.Value,
                         _currentSessionId.Value,
+                        episode,
+                        scene,
                         InsertAfterCut,
                         InsertAssetType,
                         InsertUnrecognizedOnly,
@@ -921,6 +1014,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 new InsertCutCommand(
                     _currentProjectId.Value,
                     _currentSessionId.Value,
+                    episode,
+                    scene,
                     InsertAfterCut,
                     InsertAssetType,
                     InsertUnrecognizedOnly,
@@ -934,7 +1029,7 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             await RescanAsync();
-            return $"插卡 {result.Value.InsertCutNumber} 完成：后移 {result.Value.ShiftedCount} 镜，重命名 {result.Value.RenamedCount} 个文件。";
+            return $"{sceneLabel}插卡 {result.Value.InsertCutNumber} 完成：后移 {result.Value.ShiftedCount} 镜，重命名 {result.Value.RenamedCount} 个文件。";
         });
     }
 
@@ -946,11 +1041,22 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        await RunOperationAsync("正在自动编号重命名...", async progress =>
+        var operationScene = ResolveOperationScene();
+        if (operationScene is null)
+        {
+            StatusMessage = SceneRequiredMessage;
+            return;
+        }
+
+        var (episode, scene) = operationScene.Value;
+        var sceneLabel = FormatSceneLabel(episode, scene);
+        await RunOperationAsync($"正在为{sceneLabel}自动编号重命名...", async progress =>
         {
             var preview = await _batchAutoNumberHandler.HandleAsync(new BatchAutoNumberUnrecognizedCommand(
                 _currentProjectId.Value,
                 _currentSessionId.Value,
+                episode,
+                scene,
                 InsertAfterCut,
                 InsertAssetType,
                 DryRun: true,
@@ -961,14 +1067,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return preview.Error ?? "自动编号预览失败。";
             }
 
-            var catalogBeforePreview = PreviewItems.ToList();
-            PreviewItems.Clear();
-            foreach (var item in preview.Value.Items)
-            {
-                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
-            }
-
-            ReattachCatalogIdentity(catalogBeforePreview);
+            ApplyRenamePlanToRows(preview.Value.Items);
 
             if (preview.Value.ReadyCount == 0)
             {
@@ -977,13 +1076,15 @@ public partial class MainWindowViewModel : ViewModelBase
 
             if (DryRunOnly)
             {
-                return $"自动编号预览：C{preview.Value.StartCutNumber:D3}–C{preview.Value.EndCutNumber:D3}，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
+                return $"{sceneLabel}自动编号预览：C{preview.Value.StartCutNumber:D3}–C{preview.Value.EndCutNumber:D3}，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
             }
 
             var result = await _batchAutoNumberHandler.HandleAsync(
                 new BatchAutoNumberUnrecognizedCommand(
                     _currentProjectId.Value,
                     _currentSessionId.Value,
+                    episode,
+                    scene,
                     InsertAfterCut,
                     InsertAssetType,
                     DryRun: false,
@@ -996,7 +1097,7 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             await RescanAsync();
-            return $"自动编号完成：C{result.Value.StartCutNumber:D3}–C{result.Value.EndCutNumber:D3}，重命名 {result.Value.RenamedCount} 个文件。";
+            return $"{sceneLabel}自动编号完成：C{result.Value.StartCutNumber:D3}–C{result.Value.EndCutNumber:D3}，重命名 {result.Value.RenamedCount} 个文件。";
         });
     }
 

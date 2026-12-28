@@ -12,6 +12,8 @@ using CutLab.Domain.ValueObjects;
 public sealed record BatchAutoNumberUnrecognizedCommand(
     ProjectId ProjectId,
     Guid SessionId,
+    int Episode,
+    int Scene,
     int StartCutNumber,
     AssetType DefaultAssetType,
     bool DryRun,
@@ -88,14 +90,18 @@ public sealed partial class BatchAutoNumberUnrecognizedHandler
             return Result.Failure<BatchAutoNumberUnrecognizedResult>("没有未识别的文件。");
         }
 
-        var (episode, scene) = EpisodeSceneResolver.Resolve(session, project);
+        if (command.Episode < 1 || command.Scene < 1)
+        {
+            return Result.Failure<BatchAutoNumberUnrecognizedResult>("请先选择要编号的集和场。");
+        }
+
         var versionTag = project.DefaultVersionTag;
         var items = BuildRenameItems(
             session,
             unrecognized,
             project,
-            episode,
-            scene,
+            command.Episode,
+            command.Scene,
             command.StartCutNumber,
             command.DefaultAssetType,
             versionTag,

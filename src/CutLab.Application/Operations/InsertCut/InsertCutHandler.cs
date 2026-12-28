@@ -13,6 +13,8 @@ using CutLab.Domain.ValueObjects;
 public sealed record InsertCutCommand(
     ProjectId ProjectId,
     Guid SessionId,
+    int Episode,
+    int Scene,
     int AfterCut,
     AssetType AssetType,
     bool UnrecognizedOnly,
@@ -80,8 +82,12 @@ public sealed partial class InsertCutHandler
             return Result.Failure<InsertCutResult>("扫描会话与项目不匹配。");
         }
 
-        var (episode, scene) = EpisodeSceneResolver.Resolve(session, project);
-        var shiftPlanResult = CutInsertShiftPlanner.Build(session, episode, scene, command.AfterCut);
+        if (command.Episode < 1 || command.Scene < 1)
+        {
+            return Result.Failure<InsertCutResult>("请先选择要插卡的集和场。");
+        }
+
+        var shiftPlanResult = CutInsertShiftPlanner.Build(session, command.Episode, command.Scene, command.AfterCut);
         if (shiftPlanResult.IsFailure || shiftPlanResult.Value is null)
         {
             return Result.Failure<InsertCutResult>(shiftPlanResult.Error ?? "无法计算插卡方案。");
@@ -167,8 +173,11 @@ public sealed partial class InsertCutHandler
         InsertShiftPlan shiftPlan,
         CancellationToken cancellationToken)
     {
+        var insertCut = shiftPlan.InsertCut;
         var recognizedCuts = session.GetRecognized()
-            .Where(asset => asset.ParsedCut is not null)
+            .Where(asset => asset.ParsedCut is { } cut
+                            && cut.Episode == insertCut.Episode
+                            && cut.Scene == insertCut.Scene)
             .Select(asset => asset.ParsedCut!.Value)
             .Distinct()
             .ToList();
@@ -178,15 +187,14 @@ public sealed partial class InsertCutHandler
             return;
         }
 
-        var scopeFrom = Math.Min(recognizedCuts.Min(cut => cut.Cut), shiftPlan.InsertCut.Cut);
-        var scopeTo = Math.Max(recognizedCuts.Max(cut => cut.Cut), shiftPlan.InsertCut.Cut) + 1;
-        var first = recognizedCuts[0];
+        var scopeFrom = Math.Min(recognizedCuts.Min(cut => cut.Cut), insertCut.Cut);
+        var scopeTo = Math.Max(recognizedCuts.Max(cut => cut.Cut), insertCut.Cut) + 1;
 
         var scope = new CutScope(
-            new EpisodeNumber(first.Episode),
-            first.Scene,
-            new CutNumber(first.Episode, first.Scene, scopeFrom),
-            new CutNumber(first.Episode, first.Scene, scopeTo));
+            new EpisodeNumber(insertCut.Episode),
+            insertCut.Scene,
+            new CutNumber(insertCut.Episode, insertCut.Scene, scopeFrom),
+            new CutNumber(insertCut.Episode, insertCut.Scene, scopeTo));
 
         var registry = await _registryRepository.GetByProjectAsync(projectId, scope, cancellationToken)
                        ?? CutRegistry.Create(projectId, scope);

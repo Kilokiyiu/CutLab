@@ -12,6 +12,8 @@ using CutLab.Domain.ValueObjects;
 public sealed record ReorderCutsCommand(
     ProjectId ProjectId,
     Guid SessionId,
+    int Episode,
+    int Scene,
     int MovedCut,
     int TargetIndex,
     bool DryRun,
@@ -74,11 +76,15 @@ public sealed class ReorderCutsHandler
             return Result.Failure<ReorderCutsResult>("扫描会话与项目不匹配。");
         }
 
-        var (episode, scene) = EpisodeSceneResolver.Resolve(session, project);
+        if (command.Episode < 1 || command.Scene < 1)
+        {
+            return Result.Failure<ReorderCutsResult>("请先选择要重排的集和场。");
+        }
+
         var mapResult = CutSequenceReorderPlanner.BuildRenumberMap(
             session,
-            episode,
-            scene,
+            command.Episode,
+            command.Scene,
             command.MovedCut,
             command.TargetIndex);
 
