@@ -29,6 +29,14 @@ public static class DependencyInjection
                 "projects");
 
         services.AddSingleton<IAnimationProjectRepository>(_ => new JsonProjectRepository(storeDirectory));
+        var cutPlanStoreDirectory = Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(storeDirectory)) ?? storeDirectory,
+            "cutplans");
+        services.AddSingleton<ICutPlanRepository>(_ => new JsonCutPlanRepository(cutPlanStoreDirectory));
+        var legacyCatalogDirectory = Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(storeDirectory)) ?? storeDirectory,
+            "catalogs");
+        services.AddSingleton<ILegacyCutCatalogMigrator>(_ => new LegacyCutCatalogMigratorAdapter(legacyCatalogDirectory));
         services.AddSingleton<ICutRegistryRepository, InMemoryCutRegistryRepository>();
         services.AddSingleton<IScanSessionRepository, InMemoryScanSessionRepository>();
         var operationStoreDirectory = Path.Combine(

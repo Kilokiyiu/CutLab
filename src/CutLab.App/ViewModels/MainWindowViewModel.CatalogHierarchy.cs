@@ -131,6 +131,12 @@ public partial class MainWindowViewModel
             return;
         }
 
+        if (_usingCutPlan)
+        {
+            Task.Run(() => PersistCutPlanAsync()).GetAwaiter().GetResult();
+            return;
+        }
+
         var document = new CutCatalogDocument
         {
             ProjectId = _currentProjectId.Value.Value,
@@ -353,6 +359,15 @@ public partial class MainWindowViewModel
             ? SelectedPreviewRow.FullPath
             : SelectedCutSourcePath.Trim();
 
+        // 绑定到真实存在的文件后，这张卡就不再是空卡。
+        var isPlaceholder = SelectedPreviewRow.IsPlaceholder;
+        if (isPlaceholder && !string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
+        {
+            isPlaceholder = false;
+            status = "Pending";
+            message = "已绑定素材文件。";
+        }
+
         var replacement = SelectedPreviewRow.WithEdits(
             cutId,
             parsed,
@@ -364,7 +379,7 @@ public partial class MainWindowViewModel
             episode,
             scene,
             SelectedPreviewRow.AssetTypeLabel,
-            SelectedPreviewRow.IsPlaceholder,
+            isPlaceholder,
             SelectedPreviewRow.IsMissingCut,
             note,
             SelectedPreviewRow.PlaybackSeconds,

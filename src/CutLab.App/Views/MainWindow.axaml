@@ -340,6 +340,27 @@
                                 <Button Grid.Column="0" Classes="toolbar-btn" Content="选文件" Command="{Binding PickCutSourceFileCommand}"/>
                                 <Button Grid.Column="1" Classes="toolbar-btn primary" Content="保存卡" Command="{Binding SaveSelectedCutEditsCommand}"/>
                             </Grid>
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                <Button Grid.Column="0" Classes="toolbar-btn" Content="取消挂载" Command="{Binding UnmountSelectedCommand}"/>
+                                <Button Grid.Column="1" Classes="toolbar-btn" Content="重新定位" Command="{Binding RelocateSelectedMountCommand}"/>
+                            </Grid>
+                        </StackPanel>
+
+                        <Border Classes="section-header">
+                            <TextBlock Text="未挂载文件"/>
+                        </Border>
+                        <StackPanel Margin="12,10" Spacing="8">
+                            <ListBox ItemsSource="{Binding UnmountedFiles}"
+                                     SelectedItem="{Binding SelectedUnmountedFile}"
+                                     MinHeight="72"
+                                     MaxHeight="140">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:UnmountedFileViewModel">
+                                        <TextBlock Text="{Binding FileName}"/>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <Button Classes="toolbar-btn" Content="挂到当前卡" Command="{Binding MountSelectedUnmountedFileCommand}"/>
                         </StackPanel>
 
 <Border Classes="section-header">

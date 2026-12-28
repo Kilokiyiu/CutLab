@@ -29,8 +29,10 @@ using CutLab.Application.Reporting.AnalyzeFrameSequences;
 using CutLab.Application.Reporting.ExportFrameSequenceIssues;
 using CutLab.Application.Reporting.GetMissingCutsFromSession;
 using CutLab.Application.Projects.DeleteProject;
+using CutLab.Application.CutPlans;
 using CutLab.Application.Scanning.GetScanPreview;
 using CutLab.Application.Scanning.ScanFolder;
+using CutLab.Domain.Cuts;
 using CutLab.Domain.Projects;
 using CutLab.Domain.Operations;
 using CutLab.Domain.ValueObjects;
@@ -108,7 +110,12 @@ public partial class MainWindowViewModel : ViewModelBase
         IClipPreviewService clipPreviewService,
         ICutDrawingStore cutDrawingStore,
         IUserPreferencesStore userPreferencesStore,
-        ICutCatalogStore cutCatalogStore)
+        ICutCatalogStore cutCatalogStore,
+        LoadCutPlanHandler? loadCutPlanHandler = null,
+        MigrateCutPlanHandler? migrateCutPlanHandler = null,
+        SaveCutPlanHandler? saveCutPlanHandler = null,
+        ApplyScanToCutPlanHandler? applyScanToCutPlanHandler = null,
+        FollowMovedFilesHandler? followMovedFilesHandler = null)
     {
         _fileDialogService = fileDialogService;
         _windowService = windowService;
@@ -139,6 +146,11 @@ public partial class MainWindowViewModel : ViewModelBase
         _cutDrawingStore = cutDrawingStore;
         _userPreferencesStore = userPreferencesStore;
         _cutCatalogStore = cutCatalogStore;
+        _loadCutPlanHandler = loadCutPlanHandler;
+        _migrateCutPlanHandler = migrateCutPlanHandler;
+        _saveCutPlanHandler = saveCutPlanHandler;
+        _applyScanToCutPlanHandler = applyScanToCutPlanHandler;
+        _followMovedFilesHandler = followMovedFilesHandler;
 
         var columnPreferences = _userPreferencesStore.Load();
         _shotColCutWidth = new GridLength(Math.Max(48, columnPreferences.ShotColCutWidth));
@@ -401,6 +413,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "卡号重排失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: false);
             await RescanAsync();
             return $"{sceneLabel}卡号重排完成：重命名 {result.Value.RenamedCount} 个文件。";
         });
@@ -601,6 +614,14 @@ public partial class MainWindowViewModel : ViewModelBase
             ResetProjectSelection(result.Value);
             _catalogSourcePath = dialogResult.SourcePath;
             SourcePath = dialogResult.SourcePath;
+            if (CanUseCutPlan && result.Value is { } createdProjectId)
+            {
+                var created = CutPlan.Create(createdProjectId);
+                created.SetSourcePath(dialogResult.SourcePath);
+                _currentCutPlan = created;
+                _usingCutPlan = true;
+            }
+
             PersistCurrentCatalog();
 
             await RefreshRecentProjectsAsync();
@@ -691,6 +712,11 @@ public partial class MainWindowViewModel : ViewModelBase
             _catalogSourcePath = scanPath;
 
             await RefreshRecentProjectsAsync();
+            if (CanUseCutPlan && !_usingCutPlan)
+            {
+                await LoadCutPlanForCurrentProjectAsync();
+            }
+
             await LoadRenamePreviewAsync();
             await LoadMissingCutsAsync();
 
@@ -1028,6 +1054,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "插卡重命名失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: false);
             await RescanAsync();
             return $"{sceneLabel}插卡 {result.Value.InsertCutNumber} 完成：后移 {result.Value.ShiftedCount} 镜，重命名 {result.Value.RenamedCount} 个文件。";
         });
@@ -1096,6 +1123,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "自动编号重命名失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: false);
             await RescanAsync();
             return $"{sceneLabel}自动编号完成：C{result.Value.StartCutNumber:D3}–C{result.Value.EndCutNumber:D3}，重命名 {result.Value.RenamedCount} 个文件。";
         });
@@ -1239,6 +1267,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "重命名失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: false);
             await RescanAsync();
             return $"重命名完成：成功 {result.Value.RenamedCount}，跳过 {result.Value.SkippedCount}。";
         });
@@ -1430,6 +1459,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "撤销失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: true);
             await RescanAsync();
             await RefreshOperationHistoryAsync();
             var undoHint = UndoableCount > 0 ? $"（还可撤销 {UndoableCount} 步）" : string.Empty;
@@ -1492,6 +1522,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return result.Error ?? "归档失败。";
             }
 
+            await FollowLatestFileMovesAsync(reverse: false);
             await RescanAsync();
             var action = mode == ArchiveExecutionMode.CreateDirectoriesOnly ? "创建目录" : "移动文件";
             return $"{action}完成：成功 {result.Value.ExecutedCount}，跳过 {result.Value.SkippedCount}。";
@@ -1702,7 +1733,7 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        LoadCatalogForCurrentProject();
+        await LoadCutPlanForCurrentProjectAsync();
         UpdateEditUndoState();
     }
 
@@ -1752,6 +1783,12 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        if (_usingCutPlan)
+        {
+            await ApplyCurrentScanToCutPlanAsync();
+            return;
+        }
+
         ApplyPreviewInventory(preview.Value.Items);
     }
 
@@ -1766,6 +1803,8 @@ public partial class MainWindowViewModel : ViewModelBase
             .Where(row => !string.IsNullOrWhiteSpace(row.Note) && !string.IsNullOrWhiteSpace(row.CutId))
             .GroupBy(row => row.CutId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First().Note, StringComparer.OrdinalIgnoreCase);
+        var placeholderByNewPath = MatchPlaceholdersToNewFiles(previousRows, items, previousByPath);
+        var mergedPlaceholders = placeholderByNewPath.Values.ToHashSet();
 
         var merged = new List<PreviewRowViewModel>();
         var scannedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1786,24 +1825,45 @@ public partial class MainWindowViewModel : ViewModelBase
             var scanned = PreviewRowViewModel.FromInventory(item, note);
             if (previous is { IsManuallyEdited: true })
             {
-                // 在软件里改过的集/场/卡号/说明，刷新扫描时保留。
+                // 在软件里改过的集/场/卡号/说明，刷新扫描时保留。绑定的文件已被扫到，空卡状态随之结束。
                 scanned = previous.WithEdits(
                     previous.CutId,
                     previous.ParsedCut,
                     scanned.FullPath,
                     scanned.Source,
                     scanned.Target,
-                    previous.Status,
-                    previous.Message,
+                    previous.IsPlaceholder ? scanned.Status : previous.Status,
+                    previous.IsPlaceholder ? scanned.Message : previous.Message,
                     previous.Episode,
                     previous.Scene,
                     previous.AssetTypeLabel,
-                    previous.IsPlaceholder,
+                    isPlaceholder: false,
                     previous.IsMissingCut,
                     previous.Note,
                     scanned.PlaybackSeconds,
                     previous.AssetId,
                     isManuallyEdited: true);
+            }
+            else if (previous is null
+                     && placeholderByNewPath.TryGetValue(item.SourcePath.Value ?? string.Empty, out var placeholder))
+            {
+                // 卡号以文件名为准；空卡的身份和备注交给这个文件。
+                scanned = scanned.WithEdits(
+                    scanned.CutId,
+                    scanned.ParsedCut,
+                    scanned.FullPath,
+                    scanned.Source,
+                    scanned.Target,
+                    scanned.Status,
+                    scanned.Message,
+                    scanned.Episode,
+                    scanned.Scene,
+                    scanned.AssetTypeLabel,
+                    isPlaceholder: false,
+                    scanned.IsMissingCut,
+                    string.IsNullOrWhiteSpace(placeholder.Note) ? scanned.Note : placeholder.Note,
+                    scanned.PlaybackSeconds,
+                    placeholder.AssetId);
             }
 
             merged.Add(scanned);
@@ -1813,7 +1873,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var previous in previousRows)
         {
             var inScan = !string.IsNullOrWhiteSpace(previous.FullPath) && scannedPaths.Contains(previous.FullPath);
-            if (inScan)
+            if (inScan || mergedPlaceholders.Contains(previous))
             {
                 continue;
             }
@@ -1845,6 +1905,38 @@ public partial class MainWindowViewModel : ViewModelBase
         SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault() ?? PreviewItems.FirstOrDefault();
         OnPropertyChanged(nameof(HasMissingCutItems));
         UpdateEditUndoState();
+    }
+
+    // 没有路径的空卡等到同集、同场、同卡号（含插卡后缀）的新文件出现时并入该文件。
+    // 同一卡号出现多个新文件时，优先并给类型相同的那个。
+    private static Dictionary<string, PreviewRowViewModel> MatchPlaceholdersToNewFiles(
+        IReadOnlyList<PreviewRowViewModel> previousRows,
+        IReadOnlyList<ScanInventoryItem> items,
+        IReadOnlyDictionary<string, PreviewRowViewModel> previousByPath)
+    {
+        var newFiles = items
+            .Where(item => item.ParsedCut is not null
+                           && !string.IsNullOrWhiteSpace(item.SourcePath.Value)
+                           && !previousByPath.ContainsKey(item.SourcePath.Value))
+            .ToList();
+        var placeholders = previousRows
+            .Where(row => row.IsPlaceholder && string.IsNullOrWhiteSpace(row.FullPath) && row.ParsedCut is not null);
+
+        var matches = new Dictionary<string, PreviewRowViewModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var placeholder in placeholders)
+        {
+            var candidates = newFiles
+                .Where(item => item.ParsedCut == placeholder.ParsedCut && !matches.ContainsKey(item.SourcePath.Value))
+                .ToList();
+            var target = candidates.FirstOrDefault(item => item.AssetTypeLabel == placeholder.AssetTypeLabel)
+                         ?? candidates.FirstOrDefault();
+            if (target is not null)
+            {
+                matches[target.SourcePath.Value] = placeholder;
+            }
+        }
+
+        return matches;
     }
 
     private void RebuildCutGallery()
