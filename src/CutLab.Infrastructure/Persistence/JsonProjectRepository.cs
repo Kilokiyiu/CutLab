@@ -3,6 +3,7 @@ namespace CutLab.Infrastructure.Persistence;
 using System.Text.Json;
 using CutLab.Application.Common;
 using CutLab.Application.Common.Interfaces;
+using CutLab.Application.Projects.ProjectFolder;
 using CutLab.Domain.Cuts;
 using CutLab.Domain.Operations;
 using CutLab.Domain.Projects;
@@ -12,10 +13,12 @@ internal sealed class JsonProjectRepository : IAnimationProjectRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _storeDirectory;
+    private readonly IProjectFolderStore? _folderStore;
 
-    public JsonProjectRepository(string storeDirectory)
+    public JsonProjectRepository(string storeDirectory, IProjectFolderStore? folderStore = null)
     {
         _storeDirectory = storeDirectory;
+        _folderStore = folderStore;
         Directory.CreateDirectory(_storeDirectory);
     }
 
@@ -27,9 +30,7 @@ internal sealed class JsonProjectRepository : IAnimationProjectRepository
             return null;
         }
 
-        await using var stream = File.OpenRead(path);
-        var dto = await JsonSerializer.DeserializeAsync<AnimationProjectDto>(stream, JsonOptions, cancellationToken);
-        return dto?.ToDomain();
+        return await ReadProjectAsync(path, cancellationToken);
     }
 
     public async Task SaveAsync(AnimationProject project, CancellationToken cancellationToken = default)
@@ -65,35 +66,67 @@ internal sealed class JsonProjectRepository : IAnimationProjectRepository
             File.Delete(path);
         }
 
+        _folderStore?.Unregister(id);
         return Task.CompletedTask;
     }
 
     public async Task<IReadOnlyList<AnimationProject>> ListRecentAsync(int count, CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(_storeDirectory))
-        {
-            return [];
-        }
+        var projects = new Dictionary<Guid, (AnimationProject Project, DateTime WriteTimeUtc)>();
 
-        var files = Directory.GetFiles(_storeDirectory, "*.json")
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .Take(count);
-
-        var projects = new List<AnimationProject>();
-        foreach (var file in files)
+        if (Directory.Exists(_storeDirectory))
         {
-            await using var stream = File.OpenRead(file);
-            var dto = await JsonSerializer.DeserializeAsync<AnimationProjectDto>(stream, JsonOptions, cancellationToken);
-            if (dto?.ToDomain() is { } project)
+            foreach (var file in Directory.GetFiles(_storeDirectory, "*.json"))
             {
-                projects.Add(project);
+                var project = await ReadProjectAsync(file, cancellationToken);
+                if (project is not null)
+                {
+                    projects[project.Id.Value] = (project, File.GetLastWriteTimeUtc(file));
+                }
             }
         }
 
-        return projects;
+        if (_folderStore is not null)
+        {
+            foreach (var (_, folder) in _folderStore.List())
+            {
+                var file = ProjectFolderLayout.ProjectFilePath(folder);
+                if (!File.Exists(file))
+                {
+                    continue;
+                }
+
+                var project = await ReadProjectAsync(file, cancellationToken);
+                if (project is not null)
+                {
+                    projects[project.Id.Value] = (project, File.GetLastWriteTimeUtc(file));
+                }
+            }
+        }
+
+        return projects.Values
+            .OrderByDescending(item => item.WriteTimeUtc)
+            .Take(count)
+            .Select(item => item.Project)
+            .ToList();
     }
 
-    private string GetPath(ProjectId id) => Path.Combine(_storeDirectory, $"{id.Value}.json");
+    private async Task<AnimationProject?> ReadProjectAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var stream = File.OpenRead(path);
+        var dto = await JsonSerializer.DeserializeAsync<AnimationProjectDto>(stream, JsonOptions, cancellationToken);
+        return dto?.ToDomain();
+    }
+
+    private string GetPath(ProjectId id)
+    {
+        if (_folderStore is not null && _folderStore.TryGetFolder(id, out var projectFolder))
+        {
+            return ProjectFolderLayout.ProjectFilePath(projectFolder);
+        }
+
+        return Path.Combine(_storeDirectory, $"{id.Value}.json");
+    }
 }
 
 internal sealed class AnimationProjectDto

@@ -35,7 +35,9 @@ public class CutPlanPersistenceTests
                 [card],
                 [@"C:\work\旧原画.clip"],
                 [new UnmountedFile(new FilePath(@"C:\work\草稿.png"), "待查")],
-                @"C:\work");
+                @"C:\work",
+                [@"C:\work", @"C:\work-2"],
+                manualMountWorkflowReady: true);
 
             await repository.SaveAsync(plan);
             var loaded = await repository.GetByProjectAsync(projectId);
@@ -43,6 +45,8 @@ public class CutPlanPersistenceTests
             Assert.NotNull(loaded);
             Assert.Equal(plan.Id, loaded!.Id);
             Assert.Equal(@"C:\work", loaded.SourcePath);
+            Assert.Equal([@"C:\work", @"C:\work-2"], loaded.ScannedFolders);
+            Assert.True(loaded.ManualMountWorkflowReady);
             var loadedCard = Assert.Single(loaded.Cards);
             Assert.Equal(card.Id, loadedCard.Id);
             Assert.Equal(new CutNumber(1, 1, 1, "a"), loadedCard.CutNumber);
@@ -78,6 +82,23 @@ public class CutPlanPersistenceTests
             var projectId = ProjectId.New();
 
             Assert.Null(await repository.GetByProjectAsync(projectId));
+
+            var legacyId = ProjectId.New();
+            var legacyJson =
+                "{\n" +
+                "  \"SchemaVersion\": 1,\n" +
+                "  \"Id\": \"" + Guid.NewGuid() + "\",\n" +
+                "  \"ProjectId\": \"" + legacyId.Value + "\",\n" +
+                "  \"SourcePath\": \"C:\\\\work\",\n" +
+                "  \"Cards\": [],\n" +
+                "  \"ManuallyUnmountedPaths\": [],\n" +
+                "  \"UnmountedFiles\": []\n" +
+                "}";
+            File.WriteAllText(Path.Combine(storeDir, $"{legacyId.Value:D}.json"), legacyJson);
+            var legacy = await repository.GetByProjectAsync(legacyId);
+            Assert.NotNull(legacy);
+            Assert.False(legacy!.ManualMountWorkflowReady);
+            Assert.Equal([@"C:\work"], legacy.ScannedFolders);
 
             File.WriteAllText(Path.Combine(storeDir, $"{projectId.Value}.json"), "{ not json");
 

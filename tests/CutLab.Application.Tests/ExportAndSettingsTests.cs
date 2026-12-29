@@ -46,7 +46,11 @@ public class ExportCutListHandlerTests
                 new TemplateNamingService());
 
             var scanResult = await scanHandler.HandleAsync(new ScanFolderCommand(projectId, tempDir, false));
-            var handler = new ExportCutListHandler(sessionRepository, exportService);
+            var handler = new ExportCutListHandler(
+                new JsonCutPlanRepository(Path.Combine(tempDir, "cutplans")),
+                projectRepository,
+                sessionRepository,
+                exportService);
 
             var result = await handler.HandleAsync(new ExportCutListCommand(
                 projectId,

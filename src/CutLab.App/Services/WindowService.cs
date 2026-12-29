@@ -18,7 +18,16 @@ public interface IWindowService
 
     Task<bool> ConfirmAsync(string title, string message);
 
+    Task<MountConflictChoice> ChooseMountConflictAsync(string title, string message);
+
     void ShowPlaybackWindow(IReadOnlyList<PreviewRowViewModel> frames, string title);
+}
+
+public enum MountConflictChoice
+{
+    Cancel,
+    Replace,
+    Share
 }
 
 public sealed class WindowService : IWindowService
@@ -86,6 +95,28 @@ public sealed class WindowService : IWindowService
         return result == true;
     }
 
+    public async Task<MountConflictChoice> ChooseMountConflictAsync(string title, string message)
+    {
+        if (_owner is null)
+        {
+            return MountConflictChoice.Cancel;
+        }
+
+        Window? dialog = null;
+        dialog = new Window
+        {
+            Title = title,
+            Width = 480,
+            Height = 220,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = BuildMountConflictContent(message, choice => dialog!.Close(choice))
+        };
+
+        var result = await dialog.ShowDialog<MountConflictChoice?>(_owner);
+        return result ?? MountConflictChoice.Cancel;
+    }
+
     public void ShowPlaybackWindow(IReadOnlyList<PreviewRowViewModel> frames, string title)
     {
         var viewModel = new PlaybackWindowViewModel();
@@ -132,6 +163,43 @@ public sealed class WindowService : IWindowService
         var okButton = new Button { Content = "确定", Classes = { "primary" } };
         okButton.Click += (_, _) => close(true);
         buttons.Children.Add(okButton);
+
+        panel.Children.Add(buttons);
+        return panel;
+    }
+
+    private static Control BuildMountConflictContent(string message, Action<MountConflictChoice> close)
+    {
+        var panel = new StackPanel
+        {
+            Margin = new Thickness(20),
+            Spacing = 16
+        };
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = message,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8
+        };
+
+        var cancelButton = new Button { Content = "取消" };
+        cancelButton.Click += (_, _) => close(MountConflictChoice.Cancel);
+        buttons.Children.Add(cancelButton);
+
+        var shareButton = new Button { Content = "挂到多张卡" };
+        shareButton.Click += (_, _) => close(MountConflictChoice.Share);
+        buttons.Children.Add(shareButton);
+
+        var replaceButton = new Button { Content = "更换挂载", Classes = { "primary" } };
+        replaceButton.Click += (_, _) => close(MountConflictChoice.Replace);
+        buttons.Children.Add(replaceButton);
 
         panel.Children.Add(buttons);
         return panel;

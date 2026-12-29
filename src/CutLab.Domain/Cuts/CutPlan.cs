@@ -151,6 +151,23 @@ public sealed class CutCard : Entity<Guid>
         _mounts.Add(mount);
         return mount;
     }
+
+    internal Result AdoptMount(Guid mountId)
+    {
+        var mount = _mounts.FirstOrDefault(item => item.Id == mountId);
+        if (mount is null)
+        {
+            return Result.Failure("找不到要采用的挂载。");
+        }
+
+        foreach (var item in _mounts.Where(item =>
+                     string.Equals(item.AssetTypeLabel, mount.AssetTypeLabel, StringComparison.Ordinal)))
+        {
+            item.SetAdopted(item.Id == mount.Id);
+        }
+
+        return Result.Success();
+    }
 }
 
 public sealed record UnmountedFile(FilePath FilePath, string Note);
@@ -169,6 +186,7 @@ public sealed class CutPlan : AggregateRoot<Guid>
     private readonly List<CutCard> _cards = [];
     private readonly HashSet<string> _manuallyUnmountedPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UnmountedFile> _unmountedFiles = [];
+    private readonly List<string> _scannedFolders = [];
 
     private CutPlan(Guid id, ProjectId projectId)
     {
@@ -184,11 +202,17 @@ public sealed class CutPlan : AggregateRoot<Guid>
 
     public IReadOnlyList<CutCard> Cards => _cards.AsReadOnly();
 
-    // 用户手动取消过挂载的文件路径，扫描时不再自动挂到任何卡上。
+    // 用户手动取消过挂载的文件路径。扫描不再自动挂载，这份记录仍保留，便于以后核对。
     public IReadOnlyCollection<string> ManuallyUnmountedPaths => _manuallyUnmountedPaths;
 
-    // 最近一次扫描看到、但没有挂到任何卡上的文件。
+    // 扫描看到、但还没有挂到任何卡上的文件。
     public IReadOnlyList<UnmountedFile> UnmountedFiles => _unmountedFiles.AsReadOnly();
+
+    // 这个项目里已经扫描过的素材文件夹。不同场景的文件按这里的路径分开显示。
+    public IReadOnlyList<string> ScannedFolders => _scannedFolders.AsReadOnly();
+
+    // 旧数据里的自动挂载只退回一次。完成后重开项目要保留用户后来手动挂上的文件。
+    public bool ManualMountWorkflowReady { get; private set; }
 
     public static CutPlan Create(ProjectId projectId) => new(Guid.NewGuid(), projectId);
 
@@ -198,17 +222,63 @@ public sealed class CutPlan : AggregateRoot<Guid>
         IEnumerable<CutCard> cards,
         IEnumerable<string> manuallyUnmountedPaths,
         IEnumerable<UnmountedFile> unmountedFiles,
-        string? sourcePath = null)
+        string? sourcePath = null,
+        IEnumerable<string>? scannedFolders = null,
+        bool manualMountWorkflowReady = false)
     {
         var plan = new CutPlan(id, projectId);
         plan._cards.AddRange(cards);
         plan._manuallyUnmountedPaths.UnionWith(manuallyUnmountedPaths);
         plan._unmountedFiles.AddRange(unmountedFiles);
         plan.SourcePath = sourcePath ?? string.Empty;
+        plan.ManualMountWorkflowReady = manualMountWorkflowReady;
+        if (scannedFolders is not null)
+        {
+            foreach (var folder in scannedFolders)
+            {
+                plan.RememberScannedFolder(folder);
+            }
+        }
+
+        if (plan._scannedFolders.Count == 0 && !string.IsNullOrWhiteSpace(plan.SourcePath))
+        {
+            plan.RememberScannedFolder(plan.SourcePath);
+        }
+
         return plan;
     }
 
     public void SetSourcePath(string? sourcePath) => SourcePath = sourcePath?.Trim() ?? string.Empty;
+
+    public void RememberScannedFolder(string? folder)
+    {
+        var normalized = NormalizeFolder(folder);
+        if (normalized.Length == 0)
+        {
+            return;
+        }
+
+        if (_scannedFolders.Any(existing => string.Equals(existing, normalized, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        _scannedFolders.Add(normalized);
+    }
+
+    public string ResolveScanFolder(string filePath)
+    {
+        var match = _scannedFolders
+            .Where(folder => IsUnderFolder(filePath, folder))
+            .OrderByDescending(folder => folder.Length)
+            .FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(match))
+        {
+            return match;
+        }
+
+        return Path.GetDirectoryName(filePath) ?? string.Empty;
+    }
 
     public CutCard? FindCard(CutNumber cutNumber) =>
         _cards.FirstOrDefault(card => card.CutNumber == cutNumber);
@@ -230,7 +300,8 @@ public sealed class CutPlan : AggregateRoot<Guid>
         FilePath filePath,
         string? assetTypeLabel,
         VersionTag? versionTag,
-        MountSource source)
+        MountSource source,
+        bool allowAdditionalCards = false)
     {
         var card = _cards.FirstOrDefault(item => item.Id == cardId);
         if (card is null)
@@ -243,10 +314,15 @@ public sealed class CutPlan : AggregateRoot<Guid>
             return Result.Failure<CutMount>("素材文件路径为空。");
         }
 
-        var owner = _cards.FirstOrDefault(item => item.Mounts.Any(mount => IsSamePath(mount.FilePath, filePath)));
-        if (owner is not null)
+        var owners = FindMountOwners(filePath);
+        if (owners.Any(owner => owner.Id == cardId))
         {
-            return Result.Failure<CutMount>($"文件已挂在 {owner.CutNumber} 上：{filePath.Value}");
+            return Result.Failure<CutMount>($"这张卡已经挂了该文件：{filePath.Value}");
+        }
+
+        if (owners.Count > 0 && !allowAdditionalCards)
+        {
+            return Result.Failure<CutMount>($"文件已挂在 {FormatMountOwners(owners)} 上：{filePath.Value}");
         }
 
         _unmountedFiles.RemoveAll(file => IsSamePath(file.FilePath, filePath));
@@ -256,6 +332,49 @@ public sealed class CutPlan : AggregateRoot<Guid>
         }
 
         return Result.Success(card.AddMount(filePath, assetTypeLabel, versionTag, source));
+    }
+
+    // 把已经挂在其他卡上的文件改挂到目标卡。目标卡保留这份文件，其他卡上的同一文件会卸下。
+    public Result<CutMount> MoveMountToCard(
+        Guid targetCardId,
+        FilePath filePath,
+        string? assetTypeLabel,
+        VersionTag? versionTag,
+        MountSource source)
+    {
+        var target = _cards.FirstOrDefault(item => item.Id == targetCardId);
+        if (target is null)
+        {
+            return Result.Failure<CutMount>("找不到要挂载的镜头卡。");
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath.Value))
+        {
+            return Result.Failure<CutMount>("素材文件路径为空。");
+        }
+
+        var owners = FindMountOwners(filePath);
+        if (owners.Count == 0)
+        {
+            return Mount(targetCardId, filePath, assetTypeLabel, versionTag, source);
+        }
+
+        foreach (var owner in owners.Where(owner => owner.Id != targetCardId).ToList())
+        {
+            var unmounted = Unmount(owner.Id, filePath);
+            if (unmounted.IsFailure)
+            {
+                return Result.Failure<CutMount>(unmounted.Error ?? "更换挂载失败。");
+            }
+        }
+
+        var existing = target.Mounts.FirstOrDefault(mount => IsSamePath(mount.FilePath, filePath));
+        if (existing is not null)
+        {
+            return Result.Success(existing);
+        }
+
+        return Mount(targetCardId, filePath, assetTypeLabel, versionTag, source);
     }
 
     public Result Unmount(Guid cardId, FilePath filePath)
@@ -272,8 +391,12 @@ public sealed class CutPlan : AggregateRoot<Guid>
             return Result.Failure("这张卡没有挂载该文件。");
         }
 
-        _manuallyUnmountedPaths.Add(removed.FilePath.Value);
-        AddUnmountedFile(removed.FilePath);
+        if (FindMountOwners(removed.FilePath).Count == 0)
+        {
+            _manuallyUnmountedPaths.Add(removed.FilePath.Value);
+            AddUnmountedFile(removed.FilePath);
+        }
+
         return Result.Success();
     }
 
@@ -328,13 +451,45 @@ public sealed class CutPlan : AggregateRoot<Guid>
             return Result.Failure("找不到要改号的镜头卡。");
         }
 
-        var occupied = FindCard(cutNumber);
-        if (occupied is not null && occupied.Id != cardId)
+        var movingCards = new List<CutCard> { card };
+        if (card.CutNumber.InsertSuffix is null)
         {
-            return Result.Failure($"卡号 {cutNumber} 已存在。");
+            movingCards.AddRange(_cards.Where(item =>
+                item.Id != card.Id
+                && item.CutNumber.Episode == card.CutNumber.Episode
+                && item.CutNumber.Scene == card.CutNumber.Scene
+                && item.CutNumber.Cut == card.CutNumber.Cut
+                && item.CutNumber.InsertSuffix is not null));
         }
 
-        card.SetCutNumber(cutNumber);
+        var targets = movingCards
+            .Select(item => item.Id == card.Id
+                ? cutNumber
+                : new CutNumber(cutNumber.Episode, cutNumber.Scene, cutNumber.Cut, item.CutNumber.InsertSuffix))
+            .ToList();
+        foreach (var target in targets)
+        {
+            var occupied = FindCard(target);
+            if (occupied is not null && movingCards.All(item => item.Id != occupied.Id))
+            {
+                return Result.Failure($"卡号 {target} 已存在。");
+            }
+        }
+
+        for (var index = 0; index < movingCards.Count; index++)
+        {
+            movingCards[index].SetCutNumber(new CutNumber(
+                movingCards[index].CutNumber.Episode,
+                movingCards[index].CutNumber.Scene,
+                movingCards[index].CutNumber.Cut + 100000,
+                movingCards[index].CutNumber.InsertSuffix));
+        }
+
+        for (var index = 0; index < movingCards.Count; index++)
+        {
+            movingCards[index].SetCutNumber(targets[index]);
+        }
+
         return Result.Success();
     }
 
@@ -356,7 +511,131 @@ public sealed class CutPlan : AggregateRoot<Guid>
         return Result.Success();
     }
 
-    // 插卡、重排和撤销仍会改文件名。扫描前先把挂载路径改到新位置，避免旧路径失联、新文件又被重新挂上。
+    public CutPlan Clone() =>
+        Restore(
+            Id,
+            ProjectId,
+            _cards.Select(card => CutCard.Restore(
+                card.Id,
+                card.CutNumber,
+                card.Note,
+                card.Status,
+                card.Mounts.Select(mount => CutMount.Restore(
+                    mount.Id,
+                    mount.FilePath,
+                    mount.AssetTypeLabel,
+                    mount.VersionTag,
+                    mount.Source,
+                    mount.IsAdopted,
+                    mount.ArchivedPath)))),
+            _manuallyUnmountedPaths,
+            _unmountedFiles,
+            SourcePath,
+            _scannedFolders,
+            ManualMountWorkflowReady);
+
+    public Result<CutCard> InsertCardAfter(int episode, int scene, int afterCut)
+    {
+        if (afterCut < 1)
+        {
+            return Result.Failure<CutCard>("插卡位置必须大于 0。");
+        }
+
+        var cardsToShift = _cards
+            .Where(card => card.CutNumber.Episode == episode
+                           && card.CutNumber.Scene == scene
+                           && card.CutNumber.Cut > afterCut)
+            .OrderByDescending(card => card.CutNumber.Cut)
+            .ThenByDescending(card => card.CutNumber.InsertSuffix ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var card in cardsToShift)
+        {
+            card.SetCutNumber(new CutNumber(
+                card.CutNumber.Episode,
+                card.CutNumber.Scene,
+                card.CutNumber.Cut + 1,
+                card.CutNumber.InsertSuffix));
+        }
+
+        return AddCard(new CutNumber(episode, scene, afterCut + 1));
+    }
+
+    public Result ReorderScene(int episode, int scene, int movedCut, int targetIndex)
+    {
+        var orderedCuts = _cards
+            .Where(card => card.CutNumber.Episode == episode && card.CutNumber.Scene == scene)
+            .Select(card => card.CutNumber.Cut)
+            .Distinct()
+            .OrderBy(cut => cut)
+            .ToList();
+        if (orderedCuts.Count == 0)
+        {
+            return Result.Failure("这一场没有可排序的卡。");
+        }
+
+        var fromIndex = orderedCuts.IndexOf(movedCut);
+        if (fromIndex < 0)
+        {
+            return Result.Failure($"卡号 C{movedCut:D3} 不在当前场中。");
+        }
+
+        orderedCuts.RemoveAt(fromIndex);
+        targetIndex = Math.Clamp(targetIndex, 0, orderedCuts.Count);
+        orderedCuts.Insert(targetIndex, movedCut);
+
+        var startCut = _cards
+            .Where(card => card.CutNumber.Episode == episode && card.CutNumber.Scene == scene)
+            .Select(card => card.CutNumber.Cut)
+            .Min();
+        var mapping = new Dictionary<int, int>();
+        for (var index = 0; index < orderedCuts.Count; index++)
+        {
+            mapping[orderedCuts[index]] = startCut + index;
+        }
+
+        if (mapping.All(pair => pair.Key == pair.Value))
+        {
+            return Result.Failure("卡号顺序未发生变化。");
+        }
+
+        var sceneCards = _cards
+            .Where(card => card.CutNumber.Episode == episode && card.CutNumber.Scene == scene)
+            .ToList();
+        foreach (var card in sceneCards)
+        {
+            card.SetCutNumber(new CutNumber(
+                card.CutNumber.Episode,
+                card.CutNumber.Scene,
+                card.CutNumber.Cut + 100000,
+                card.CutNumber.InsertSuffix));
+        }
+
+        foreach (var card in sceneCards)
+        {
+            var originalCut = card.CutNumber.Cut - 100000;
+            card.SetCutNumber(new CutNumber(
+                card.CutNumber.Episode,
+                card.CutNumber.Scene,
+                mapping[originalCut],
+                card.CutNumber.InsertSuffix));
+        }
+
+        return Result.Success();
+    }
+
+    public Result AdoptMount(Guid cardId, Guid mountId)
+    {
+        var card = _cards.FirstOrDefault(item => item.Id == cardId);
+        if (card is null)
+        {
+            return Result.Failure("找不到要标记采用的镜头卡。");
+        }
+
+        return card.AdoptMount(mountId);
+    }
+
+    // 即时改名仍会改文件名。扫描前先把挂载路径改到新位置，避免旧路径失联、新文件又被重新挂上。
     public void FollowMovedFiles(IEnumerable<(string From, string To)> moves)
     {
         foreach (var (from, to) in moves)
@@ -388,9 +667,21 @@ public sealed class CutPlan : AggregateRoot<Guid>
         }
     }
 
-    public void ApplyScan(IEnumerable<CutPlanScanItem> items)
+    public void ApplyScan(string folder, IEnumerable<CutPlanScanItem> items)
     {
-        _unmountedFiles.Clear();
+        RememberScannedFolder(folder);
+        SetSourcePath(folder);
+
+        var scannedPaths = items
+            .Where(item => !string.IsNullOrWhiteSpace(item.FilePath.Value))
+            .Select(item => item.FilePath.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        _unmountedFiles.RemoveAll(file =>
+            IsUnderFolder(file.FilePath.Value, folder)
+            && !scannedPaths.Contains(file.FilePath.Value)
+            && FindMountOwner(file.FilePath) is null);
+
         foreach (var item in items
                      .Where(item => !string.IsNullOrWhiteSpace(item.FilePath.Value))
                      .OrderBy(item => item.FilePath.Value, StringComparer.OrdinalIgnoreCase))
@@ -400,21 +691,28 @@ public sealed class CutPlan : AggregateRoot<Guid>
                 continue;
             }
 
-            if (_manuallyUnmountedPaths.Contains(item.FilePath.Value))
-            {
-                AddUnmountedFile(item.FilePath);
-                continue;
-            }
-
-            if (item.CutNumber is { } cutNumber)
-            {
-                var card = FindCard(cutNumber) ?? AddCard(cutNumber).Value!;
-                Mount(card.Id, item.FilePath, NormalizeLabel(item.AssetTypeLabel), item.VersionTag, MountSource.Automatic);
-                continue;
-            }
-
             AddUnmountedFile(item.FilePath);
         }
+    }
+
+    // 旧项目第一次进入手动挂载流程时，把现有挂载全部退回未挂载，卡和备注留下。
+    public bool ReleaseAllMountsForManualWorkflow()
+    {
+        if (ManualMountWorkflowReady)
+        {
+            return false;
+        }
+
+        foreach (var card in _cards)
+        {
+            foreach (var mount in card.Mounts.ToList())
+            {
+                Unmount(card.Id, mount.FilePath);
+            }
+        }
+
+        ManualMountWorkflowReady = true;
+        return true;
     }
 
     public void AddUnmountedFile(FilePath filePath, string? note = null)
@@ -429,12 +727,42 @@ public sealed class CutPlan : AggregateRoot<Guid>
         _unmountedFiles.Add(new UnmountedFile(filePath, note ?? string.Empty));
     }
 
-    private CutCard? FindMountOwner(FilePath filePath) =>
-        _cards.FirstOrDefault(card => card.Mounts.Any(mount => IsSamePath(mount.FilePath, filePath)));
+    public CutCard? FindMountOwner(FilePath filePath) =>
+        FindMountOwners(filePath).FirstOrDefault();
+
+    public IReadOnlyList<CutCard> FindMountOwners(FilePath filePath) =>
+        _cards.Where(card => card.Mounts.Any(mount => IsSamePath(mount.FilePath, filePath))).ToList();
+
+    private static string FormatMountOwners(IReadOnlyList<CutCard> owners) =>
+        string.Join("、", owners.Select(owner => owner.CutNumber.ToString()));
 
     private static string? NormalizeLabel(string? label) =>
         string.IsNullOrWhiteSpace(label) || label.Trim() == "—" ? null : label.Trim();
 
     private static bool IsSamePath(FilePath left, FilePath right) =>
         string.Equals(left.Value, right.Value, StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return string.Empty;
+        }
+
+        return folder.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    private static bool IsUnderFolder(string filePath, string folder)
+    {
+        var normalizedFolder = NormalizeFolder(folder);
+        if (normalizedFolder.Length == 0 || string.IsNullOrWhiteSpace(filePath))
+        {
+            return false;
+        }
+
+        var prefix = normalizedFolder + Path.DirectorySeparatorChar;
+        var altPrefix = normalizedFolder + Path.AltDirectorySeparatorChar;
+        return filePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+               || filePath.StartsWith(altPrefix, StringComparison.OrdinalIgnoreCase);
+    }
 }

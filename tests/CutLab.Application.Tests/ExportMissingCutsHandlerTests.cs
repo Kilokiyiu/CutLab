@@ -1,5 +1,6 @@
 using CutLab.Application.Projects.CreateProject;
 using CutLab.Application.Projects.DeleteProject;
+using CutLab.Application.Reporting.CutPlanReport;
 using CutLab.Application.Reporting.ExportMissingCuts;
 using CutLab.Application.Reporting.GetMissingCutsFromSession;
 using CutLab.Application.Scanning.ScanFolder;
@@ -49,7 +50,11 @@ public class ExportMissingCutsHandlerTests
                 sessionRepository,
                 registryRepository,
                 unitOfWork);
-            var exportHandler = new ExportMissingCutsHandler(getMissingHandler);
+            var cutPlanRepository = new JsonCutPlanRepository(Path.Combine(tempDir, "cutplans"));
+            var exportHandler = new ExportMissingCutsHandler(
+                cutPlanRepository,
+                new GetMissingCutsFromCutPlanHandler(projectRepository, cutPlanRepository),
+                getMissingHandler);
 
             var outputPath = Path.Combine(tempDir, "missing.csv");
             var result = await exportHandler.HandleAsync(new ExportMissingCutsCommand(

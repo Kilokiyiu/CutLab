@@ -42,6 +42,19 @@
 
 
     <Grid RowDefinitions="Auto,Auto,*,Auto">
+        <Canvas x:Name="FileDragPreviewLayer"
+                Grid.RowSpan="4"
+                IsHitTestVisible="False"
+                ZIndex="100">
+            <Border x:Name="FileDragPreview"
+                    IsVisible="False"
+                    Background="#F7F7F7"
+                    BorderBrush="#0078D4"
+                    BorderThickness="1"
+                    Padding="3">
+                <Image x:Name="FileDragPreviewImage" Width="80" Height="60" Stretch="Uniform"/>
+            </Border>
+        </Canvas>
 
 
 
@@ -54,6 +67,12 @@
                 <MenuItem Header="浏览文件夹..." Command="{Binding PickFolderCommand}"/>
 
                 <MenuItem Header="扫描" Command="{Binding ScanCommand}"/>
+
+                <MenuItem Header="导入文件..." Command="{Binding ImportProjectFilesCommand}"/>
+
+                <MenuItem Header="导入文件夹..." Command="{Binding ImportProjectFolderCommand}"/>
+
+                <MenuItem Header="刷新素材列表" Command="{Binding RefreshFolderAssetsCommand}"/>
 
                 <Separator/>
 
@@ -91,7 +110,7 @@
 
                 <MenuItem Header="执行重命名" Command="{Binding ExecuteRenameCommand}"/>
 
-                <MenuItem Header="插卡重命名" Command="{Binding InsertCutCommand}"/>
+                <MenuItem Header="{Binding InsertCutButtonText}" Command="{Binding InsertCutCommand}"/>
 
                 <MenuItem Header="自动编号（未识别）" Command="{Binding BatchAutoNumberCommand}"/>
 
@@ -150,7 +169,11 @@
 
                     <Border Classes="toolbar-separator"/>
 
-                    <Button Classes="toolbar-btn primary" Content="扫描" Command="{Binding ScanCommand}"/>
+                    <Button Classes="toolbar-btn primary" Content="扫描" Command="{Binding ScanCommand}" IsVisible="{Binding UsesScanWorkflow}"/>
+
+                    <Button Classes="toolbar-btn primary" Content="导入" Command="{Binding ImportProjectFilesCommand}" IsVisible="{Binding IsFolderProject}"/>
+
+                    <Button Classes="toolbar-btn" Content="刷新素材" Command="{Binding RefreshFolderAssetsCommand}" IsVisible="{Binding IsFolderProject}"/>
 
                     <Button Classes="toolbar-btn" Content="重命名" Command="{Binding ExecuteRenameCommand}"/>
 
@@ -194,7 +217,21 @@
 
         <!-- Main workspace -->
 
-        <Grid Grid.Row="2" ColumnDefinitions="280,Auto,*,Auto,360">
+        <Grid Grid.Row="2">
+
+            <Grid.ColumnDefinitions>
+
+                <ColumnDefinition Width="280" MinWidth="160"/>
+
+                <ColumnDefinition Width="Auto"/>
+
+                <ColumnDefinition Width="2*" MinWidth="240"/>
+
+                <ColumnDefinition Width="8"/>
+
+                <ColumnDefinition Width="*" MinWidth="240"/>
+
+            </Grid.ColumnDefinitions>
 
 
 
@@ -208,11 +245,46 @@
 
                         <Border Classes="section-header">
 
-                            <TextBlock Text="扫描"/>
+                            <Panel>
+
+                                <TextBlock Text="扫描" IsVisible="{Binding UsesScanWorkflow}"/>
+
+                                <TextBlock Text="素材" IsVisible="{Binding IsFolderProject}"/>
+
+                            </Panel>
 
                         </Border>
 
-                        <StackPanel Margin="12,10" Spacing="8">
+                        <StackPanel Margin="12,10" Spacing="8" IsVisible="{Binding IsFolderProject}">
+
+                            <TextBox Text="{Binding SourcePath}"
+                                     IsReadOnly="True"
+                                     TextWrapping="Wrap"
+                                     MinHeight="32"/>
+
+                            <Button Classes="toolbar-btn primary"
+                                    HorizontalAlignment="Stretch"
+                                    Content="导入文件..."
+                                    Command="{Binding ImportProjectFilesCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+                                    HorizontalAlignment="Stretch"
+                                    Content="导入文件夹..."
+                                    Command="{Binding ImportProjectFolderCommand}"/>
+
+                            <Button Classes="toolbar-btn"
+                                    HorizontalAlignment="Stretch"
+                                    Content="刷新列表"
+                                    Command="{Binding RefreshFolderAssetsCommand}"/>
+
+                            <TextBlock Opacity="0.6"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       Text="把素材放进 Assets 后点刷新，或从这里导入。导入只复制，原来的文件还在。"/>
+
+                        </StackPanel>
+
+                        <StackPanel Margin="12,10" Spacing="8" IsVisible="{Binding UsesScanWorkflow}">
 
                             <TextBox PlaceholderText="源文件夹路径"
 
@@ -347,20 +419,28 @@
                         </StackPanel>
 
                         <Border Classes="section-header">
-                            <TextBlock Text="未挂载文件"/>
+                            <TextBlock Text="挂载"/>
                         </Border>
                         <StackPanel Margin="12,10" Spacing="8">
-                            <ListBox ItemsSource="{Binding UnmountedFiles}"
-                                     SelectedItem="{Binding SelectedUnmountedFile}"
-                                     MinHeight="72"
-                                     MaxHeight="140">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:UnmountedFileViewModel">
-                                        <TextBlock Text="{Binding FileName}"/>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
+                            <TextBlock Text="先在中间选中一张卡，再在下方文件列表选中文件，然后挂到当前卡。"
+                                       TextWrapping="Wrap"
+                                       Foreground="#666666"/>
                             <Button Classes="toolbar-btn" Content="挂到当前卡" Command="{Binding MountSelectedUnmountedFileCommand}"/>
+                            <ItemsControl ItemsSource="{Binding SelectedCardMounts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:CardMountItemViewModel">
+                                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                                            <TextBlock Text="{Binding DisplayText}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1"
+                                                    Classes="toolbar-btn"
+                                                    Content="采用"
+                                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).AdoptSelectedMountCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    IsVisible="{Binding CanAdopt}"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
 
 <Border Classes="section-header">
@@ -429,7 +509,7 @@
 
                                     HorizontalAlignment="Stretch"
 
-                                    Content="插卡重命名"
+                                    Content="{Binding InsertCutButtonText}"
 
                                     Command="{Binding InsertCutCommand}"/>
 
@@ -713,7 +793,7 @@
 
                     </Border>
 
-                    <Grid Grid.Row="1" RowDefinitions="Auto,*">
+                    <Grid x:Name="CenterSplitGrid" Grid.Row="1" RowDefinitions="Auto,*,4,*">
 
                         <Grid x:Name="ShotListHeaderGrid"
 
@@ -789,7 +869,7 @@
 
                         </Grid>
 
-                        <Grid Grid.Row="1">
+                        <Grid Grid.Row="1" MinHeight="120">
 
                         <ListBox x:Name="ShotList"
                                  Classes="shot-list"
@@ -945,6 +1025,115 @@
 
                         </Grid>
 
+                        <GridSplitter Grid.Row="2"
+                                      Height="4"
+                                      ResizeDirection="Rows"
+                                      HorizontalAlignment="Stretch"
+                                      Background="#D0D0D0"/>
+                        <Grid Grid.Row="3" RowDefinitions="Auto,*" MinHeight="80">
+                            <Border Grid.Row="0" Classes="section-header" Margin="0,8,0,0">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Button Grid.Column="0"
+                                            Classes="toolbar-btn"
+                                            Content="返回"
+                                            Margin="0,0,8,0"
+                                            Command="{Binding CloseScanFolderCommand}"
+                                            IsVisible="{Binding IsShowingScanBack}"/>
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding ScanBrowserTitle}"
+                                               VerticalAlignment="Center"/>
+                                    <Button Grid.Column="2"
+                                            Classes="toolbar-btn"
+                                            Content="{Binding ScanBrowserFullscreenLabel}"
+                                            Margin="8,0,0,0"
+                                            Command="{Binding ToggleScanBrowserFullscreenCommand}"/>
+                                </Grid>
+                            </Border>
+                            <TreeView x:Name="ScanFolderTree"
+                                      Grid.Row="1"
+                                      ItemsSource="{Binding ScanFolderRoots}"
+                                      SelectedItem="{Binding SelectedScanFolderNode}"
+                                      IsVisible="{Binding IsShowingScanFolders}">
+                                <TreeView.Styles>
+                                    <Style Selector="TreeViewItem" x:DataType="vm:ScanFolderNodeViewModel">
+                                        <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                    </Style>
+                                </TreeView.Styles>
+                                <TreeView.ItemTemplate>
+                                    <TreeDataTemplate x:DataType="vm:ScanFolderNodeViewModel" ItemsSource="{Binding Children}">
+                                        <Grid Margin="4,3">
+                                            <StackPanel Spacing="1" IsVisible="{Binding IsFolder}">
+                                                <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding DetailText}"
+                                                           Foreground="#666666"
+                                                           FontSize="11"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                            <Grid ColumnDefinitions="56,*" IsVisible="{Binding IsFile}" Background="{Binding RowBackgroundBrush}">
+                                                <Border Width="52"
+                                                        Height="40"
+                                                        Background="#F3F3F3"
+                                                        BorderBrush="#D0D0D0"
+                                                        BorderThickness="1">
+                                                    <Image Source="{Binding File.Thumbnail}" Stretch="Uniform"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayTitle}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding DetailText}"
+                                                               Foreground="#666666"
+                                                               FontSize="11"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Grid>
+                                    </TreeDataTemplate>
+                                </TreeView.ItemTemplate>
+                            </TreeView>
+                            <ListBox x:Name="ScanFullscreenFolderList"
+                                     Grid.Row="1"
+                                     ItemsSource="{Binding ScanFullscreenFolders}"
+                                     SelectedItem="{Binding SelectedScanFullscreenFolder}"
+                                     IsVisible="{Binding IsShowingScanFullscreenFolders}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ScanFolderNodeViewModel">
+                                        <StackPanel Margin="8,6" Spacing="2">
+                                            <TextBlock Text="{Binding DisplayTitle}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding DetailText}"
+                                                       Foreground="#666666"
+                                                       FontSize="11"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <ListBox x:Name="ScannedFileList"
+                                     Grid.Row="1"
+                                     ItemsSource="{Binding CurrentFolderFiles}"
+                                     SelectedItem="{Binding SelectedScannedFile}"
+                                     IsVisible="{Binding IsShowingScanFolderFiles}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ScannedFileViewModel">
+                                        <Grid ColumnDefinitions="56,*" Margin="4,3" Background="{Binding RowBackgroundBrush}">
+                                            <Border Width="52"
+                                                    Height="40"
+                                                    Background="#F3F3F3"
+                                                    BorderBrush="#D0D0D0"
+                                                    BorderThickness="1">
+                                                <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding DetailText}"
+                                                           Foreground="#666666"
+                                                           FontSize="11"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+
                     </Grid>
 
                 </Grid>
@@ -953,7 +1142,13 @@
 
 
 
-            <GridSplitter Grid.Column="3" Width="4" ResizeDirection="Columns"/>
+            <GridSplitter Grid.Column="3"
+                          Width="8"
+                          MinWidth="8"
+                          ResizeDirection="Columns"
+                          ResizeBehavior="PreviousAndNext"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"/>
 
 
 
@@ -1098,6 +1293,8 @@
                                                            VerticalAlignment="Stretch"
 
                                                            Margin="4"
+
+                                                           IsVisible="{Binding IsPreviewingScannedFile, Converter={x:Static BoolConverters.Not}}"
 
                                                            IsHitTestVisible="{Binding IsDrawModeEnabled}"
 

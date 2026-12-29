@@ -21,12 +21,14 @@ using CutLab.Application.Projects.GetProject;
 using CutLab.Application.Projects.ProjectConfig;
 using CutLab.Application.Projects.CreateProject;
 using CutLab.Application.Projects.ListRecentProjects;
+using CutLab.Application.Projects.ProjectFolder;
 using CutLab.Application.Reporting.ExportCutList;
 using CutLab.Application.Reporting.ExportProgressReport;
 using CutLab.Application.Reporting.GeneratePreviewVideo;
 using CutLab.Application.Reporting.ExportMissingCuts;
 using CutLab.Application.Reporting.AnalyzeFrameSequences;
 using CutLab.Application.Reporting.ExportFrameSequenceIssues;
+using CutLab.Application.Reporting.CutPlanReport;
 using CutLab.Application.Reporting.GetMissingCutsFromSession;
 using CutLab.Application.Projects.DeleteProject;
 using CutLab.Application.CutPlans;
@@ -47,12 +49,16 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly IWindowService _windowService;
     private readonly ListRecentProjectsHandler _listRecentProjectsHandler;
     private readonly CreateProjectHandler _createProjectHandler;
+    private readonly CreateProjectFolderHandler? _createProjectFolderHandler;
+    private readonly ImportProjectAssetsHandler? _importProjectAssetsHandler;
+    private readonly IProjectFolderStore? _projectFolderStore;
     private readonly ScanFolderHandler _scanFolderHandler;
     private readonly GetScanPreviewHandler _getScanPreviewHandler;
     private readonly ExecuteRenameHandler _executeRenameHandler;
     private readonly ExecuteArchiveHandler _executeArchiveHandler;
     private readonly ExportCutListHandler _exportCutListHandler;
     private readonly GetMissingCutsFromSessionHandler _getMissingCutsFromSessionHandler;
+    private readonly GetMissingCutsFromCutPlanHandler? _getMissingCutsFromCutPlanHandler;
     private readonly UndoLastOperationHandler _undoLastOperationHandler;
     private readonly InsertCutHandler _insertCutHandler;
     private readonly BatchAutoNumberUnrecognizedHandler _batchAutoNumberHandler;
@@ -78,6 +84,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private string? _sessionSourcePath;
     private bool _sessionRecursive;
     private long _projectSelectionVersion;
+    private int _previewLoadVersion;
     private bool _suppressProjectSelectionChange;
     private readonly HashSet<int> _missingCutNumbers = [];
 
@@ -115,12 +122,19 @@ public partial class MainWindowViewModel : ViewModelBase
         MigrateCutPlanHandler? migrateCutPlanHandler = null,
         SaveCutPlanHandler? saveCutPlanHandler = null,
         ApplyScanToCutPlanHandler? applyScanToCutPlanHandler = null,
-        FollowMovedFilesHandler? followMovedFilesHandler = null)
+        FollowMovedFilesHandler? followMovedFilesHandler = null,
+        GetMissingCutsFromCutPlanHandler? getMissingCutsFromCutPlanHandler = null,
+        CreateProjectFolderHandler? createProjectFolderHandler = null,
+        ImportProjectAssetsHandler? importProjectAssetsHandler = null,
+        IProjectFolderStore? projectFolderStore = null)
     {
         _fileDialogService = fileDialogService;
         _windowService = windowService;
         _listRecentProjectsHandler = listRecentProjectsHandler;
         _createProjectHandler = createProjectHandler;
+        _createProjectFolderHandler = createProjectFolderHandler;
+        _importProjectAssetsHandler = importProjectAssetsHandler;
+        _projectFolderStore = projectFolderStore;
         _scanFolderHandler = scanFolderHandler;
         _getScanPreviewHandler = getScanPreviewHandler;
         _executeRenameHandler = executeRenameHandler;
@@ -151,6 +165,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _saveCutPlanHandler = saveCutPlanHandler;
         _applyScanToCutPlanHandler = applyScanToCutPlanHandler;
         _followMovedFilesHandler = followMovedFilesHandler;
+        _getMissingCutsFromCutPlanHandler = getMissingCutsFromCutPlanHandler;
 
         var columnPreferences = _userPreferencesStore.Load();
         _shotColCutWidth = new GridLength(Math.Max(48, columnPreferences.ShotColCutWidth));
@@ -212,6 +227,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _scanRecursive;
+
+    [ObservableProperty]
+    private bool _isFolderProject;
+
+    public bool UsesScanWorkflow => !IsFolderProject;
 
     [ObservableProperty]
     private bool _dryRunOnly;
@@ -337,7 +357,18 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public async Task ReorderCutAsync(int movedCut, int targetIndexInOriginal)
     {
-        if (_currentProjectId is null || _currentSessionId is null || IsBusy)
+        if (_currentProjectId is null || IsBusy)
+        {
+            return;
+        }
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            await ReorderCutPlanAsync(movedCut, targetIndexInOriginal);
+            return;
+        }
+
+        if (_currentSessionId is null)
         {
             return;
         }
@@ -507,12 +538,23 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private const string SceneRequiredMessage = "项目包含多个场，请先在左侧选择要操作的场。";
 
-    // 与重排、插卡计划使用同一范围：目标场中磁盘上有文件的卡。
+    // 镜头卡流程按本场全部卡排序，空卡也算进去；旧流程仍只看本场有文件的行。
     private IReadOnlyList<int> GetOrderedCuts()
     {
         if (ResolveOperationScene() is not { } operationScene)
         {
             return [];
+        }
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            return _currentCutPlan.Cards
+                .Where(card => card.CutNumber.Episode == operationScene.Episode
+                               && card.CutNumber.Scene == operationScene.Scene)
+                .Select(card => card.CutNumber.Cut)
+                .Distinct()
+                .OrderBy(cut => cut)
+                .ToList();
         }
 
         return PreviewItems
@@ -530,9 +572,11 @@ public partial class MainWindowViewModel : ViewModelBase
             return (episode, scene);
         }
 
-        var scenes = PreviewItems
-            .Where(row => row.ParsedCut is not null && !row.IsPlaceholder && !string.IsNullOrWhiteSpace(row.FullPath))
-            .Select(row => (row.ParsedCut!.Value.Episode, row.ParsedCut!.Value.Scene))
+        var scenes = (_usingCutPlan && _currentCutPlan is not null
+                ? _currentCutPlan.Cards.Select(card => (card.CutNumber.Episode, card.CutNumber.Scene))
+                : PreviewItems
+                    .Where(row => row.ParsedCut is not null && !row.IsPlaceholder && !string.IsNullOrWhiteSpace(row.FullPath))
+                    .Select(row => (row.ParsedCut!.Value.Episode, row.ParsedCut!.Value.Scene)))
             .Distinct()
             .Take(2)
             .ToList();
@@ -600,26 +644,37 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        if (_createProjectFolderHandler is null)
+        {
+            StatusMessage = "当前无法新建项目文件夹。";
+            return;
+        }
+
         try
         {
             IsBusy = true;
-            var result = await _createProjectHandler.HandleAsync(dialogResult.Command);
+            var result = await _createProjectFolderHandler.HandleAsync(dialogResult.Command);
 
-            if (result.IsFailure)
+            if (result.IsFailure || result.Value is null)
             {
                 StatusMessage = result.Error ?? "新建项目失败。";
                 return;
             }
 
-            ResetProjectSelection(result.Value);
-            _catalogSourcePath = dialogResult.SourcePath;
-            SourcePath = dialogResult.SourcePath;
-            if (CanUseCutPlan && result.Value is { } createdProjectId)
+            ResetProjectSelection(result.Value.ProjectId);
+            UpdateFolderProjectMode();
+            ScanRecursive = true;
+            _catalogSourcePath = result.Value.AssetsPath;
+            SourcePath = result.Value.AssetsPath;
+            if (CanUseCutPlan)
             {
-                var created = CutPlan.Create(createdProjectId);
-                created.SetSourcePath(dialogResult.SourcePath);
+                var created = CutPlan.Create(result.Value.ProjectId);
+                created.SetSourcePath(result.Value.AssetsPath);
+                created.ReleaseAllMountsForManualWorkflow();
                 _currentCutPlan = created;
                 _usingCutPlan = true;
+                OnPropertyChanged(nameof(UsesCutPlanWorkflow));
+                OnPropertyChanged(nameof(InsertCutButtonText));
             }
 
             PersistCurrentCatalog();
@@ -636,6 +691,11 @@ public partial class MainWindowViewModel : ViewModelBase
             IsBusy = false;
             NotifyCommandsChanged();
         }
+
+        if (IsFolderProject)
+        {
+            await ListFolderProjectAssetsAsync();
+        }
     }
 
     [RelayCommand]
@@ -648,6 +708,43 @@ public partial class MainWindowViewModel : ViewModelBase
 
         SelectedPreviewRow = PreviewItems.FirstOrDefault(row => row.CutId == cutId && row.IsImage)
                            ?? PreviewItems.FirstOrDefault(row => row.CutId == cutId);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanManageFolderAssets))]
+    private async Task ImportProjectFilesAsync()
+    {
+        var files = await _fileDialogService.PickFilesAsync(
+            "导入素材文件",
+            ["*.clip", "*.png", "*.jpg", "*.jpeg", "*.psd", "*.pdf", "*.webp", "*.bmp", "*.tif", "*.tiff", "*.*"]);
+        await ImportProjectSourcesAsync(files);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanManageFolderAssets))]
+    private async Task ImportProjectFolderAsync()
+    {
+        var folder = await _fileDialogService.PickFolderAsync("选择要导入的文件夹");
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return;
+        }
+
+        await ImportProjectSourcesAsync([folder]);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanManageFolderAssets))]
+    private async Task RefreshFolderAssetsAsync()
+    {
+        await ListFolderProjectAssetsAsync();
+    }
+
+    public async Task RefreshFolderProjectAssetsIfIdleAsync()
+    {
+        if (!IsFolderProject || IsBusy)
+        {
+            return;
+        }
+
+        await ListFolderProjectAssetsAsync();
     }
 
     [RelayCommand(CanExecute = nameof(CanPickFolder))]
@@ -721,11 +818,21 @@ public partial class MainWindowViewModel : ViewModelBase
             await LoadMissingCutsAsync();
 
             _versionFilterApplied = false;
-            var recursiveHint = ScanRecursive ? "（含子目录）" : string.Empty;
-            StatusMessage =
-                $"扫描完成{recursiveHint}：{scanResult.Value.TotalFiles} 个文件，" +
-                $"识别 {scanResult.Value.RecognizedCount}，" +
-                $"未识别 {scanResult.Value.UnrecognizedCount}。";
+            if (IsFolderProject)
+            {
+                StatusMessage =
+                    $"已列出 Assets 中的素材：{scanResult.Value.TotalFiles} 个文件，" +
+                    $"识别 {scanResult.Value.RecognizedCount}，" +
+                    $"未识别 {scanResult.Value.UnrecognizedCount}。";
+            }
+            else
+            {
+                var recursiveHint = ScanRecursive ? "（含子目录）" : string.Empty;
+                StatusMessage =
+                    $"扫描完成{recursiveHint}：{scanResult.Value.TotalFiles} 个文件，" +
+                    $"识别 {scanResult.Value.RecognizedCount}，" +
+                    $"未识别 {scanResult.Value.UnrecognizedCount}。";
+            }
         }
         catch (Exception ex)
         {
@@ -883,7 +990,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanExport))]
     private async Task ExportProgressReportAsync()
     {
-        if (_currentProjectId is null || _currentSessionId is null)
+        if (_currentProjectId is null || !CanExportReports())
         {
             return;
         }
@@ -902,7 +1009,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var filter = GetActiveVersionFilter();
             var result = await _exportProgressReportHandler.HandleAsync(new ExportProgressReportCommand(
                 _currentProjectId.Value,
-                _currentSessionId.Value,
+                _currentSessionId,
                 outputPath,
                 filter));
 
@@ -924,7 +1031,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanExport))]
     private async Task ExportCutListAsync()
     {
-        if (_currentProjectId is null || _currentSessionId is null)
+        if (_currentProjectId is null || !CanExportReports())
         {
             return;
         }
@@ -943,7 +1050,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var filter = GetActiveVersionFilter();
             var result = await _exportCutListHandler.HandleAsync(new ExportCutListCommand(
                 _currentProjectId.Value,
-                _currentSessionId.Value,
+                _currentSessionId,
                 outputPath,
                 filter));
 
@@ -965,7 +1072,18 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanInsertCut))]
     private async Task InsertCutAsync()
     {
-        if (_currentProjectId is null || _currentSessionId is null)
+        if (_currentProjectId is null)
+        {
+            return;
+        }
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            await InsertCutPlanAsync();
+            return;
+        }
+
+        if (_currentSessionId is null)
         {
             return;
         }
@@ -1200,6 +1318,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         _versionFilterApplied = !string.IsNullOrWhiteSpace(VersionTagFilter);
         await LoadRenamePreviewAsync();
+        await LoadMissingCutsAsync();
         StatusMessage = _versionFilterApplied
             ? $"已筛选版本标签：{VersionTagFilter.Trim()}"
             : "已显示全部文件。";
@@ -1304,7 +1423,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanExportMissingCuts))]
     private async Task ExportMissingCutsAsync()
     {
-        if (_currentProjectId is null || _currentSessionId is null)
+        if (_currentProjectId is null || !CanExportReports())
         {
             return;
         }
@@ -1322,10 +1441,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
             var result = await _exportMissingCutsHandler.HandleAsync(new ExportMissingCutsCommand(
                 _currentProjectId.Value,
-                _currentSessionId.Value,
+                _currentSessionId,
                 outputPath,
                 ResolveMissingCutScope(MissingCutFrom),
-                ResolveMissingCutScope(MissingCutTo)));
+                ResolveMissingCutScope(MissingCutTo),
+                GetActiveVersionFilter()));
 
             StatusMessage = result.IsSuccess
                 ? $"已导出缺卡清单（{result.Value!.RowCount} 项）到 {outputPath}"
@@ -1705,6 +1825,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _currentSessionId = null;
         _sessionSourcePath = null;
         _catalogSourcePath = string.Empty;
+        UpdateFolderProjectMode();
         _versionFilterApplied = false;
         ClearEditUndoStacks();
         PreviewItems.Clear();
@@ -1734,6 +1855,13 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         await LoadCutPlanForCurrentProjectAsync();
+        UpdateFolderProjectMode();
+        if (IsFolderProject && version == _projectSelectionVersion)
+        {
+            await ListFolderProjectAssetsAsync();
+        }
+
+        NotifyCommandsChanged();
         UpdateEditUndoState();
     }
 
@@ -1979,7 +2107,21 @@ public partial class MainWindowViewModel : ViewModelBase
         MissingCutItems.Clear();
         _missingCutNumbers.Clear();
 
-        if (_currentProjectId is null || _currentSessionId is null)
+        if (_currentProjectId is null || !CanExportReports())
+        {
+            MissingCutsSummary = string.Empty;
+            FrameSequenceSummary = string.Empty;
+            OnPropertyChanged(nameof(HasMissingCutItems));
+            return;
+        }
+
+        if (_usingCutPlan && _getMissingCutsFromCutPlanHandler is not null)
+        {
+            await LoadMissingCutsFromCutPlanAsync(showFailureAsStatus);
+            return;
+        }
+
+        if (_currentSessionId is null)
         {
             MissingCutsSummary = string.Empty;
             FrameSequenceSummary = string.Empty;
@@ -2036,7 +2178,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var parts = new List<string>();
         if (result.Value.MissingCuts.Count > 0)
         {
-            var missingNumbers = string.Join(", ", result.Value.MissingCuts.Select(m => $"C{m.CutNumber.Cut:D3}"));
+            var missingNumbers = string.Join(", ", result.Value.MissingCuts.Select(m => m.CutNumber.ToString()));
             parts.Add($"缺卡 {result.Value.MissingCuts.Count} 个：{missingNumbers}");
         }
 
@@ -2048,6 +2190,62 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         MissingCutsSummary = string.Join("；", parts);
+
+        if (showFailureAsStatus)
+        {
+            StatusMessage = MissingCutsSummary;
+            await LoadRenamePreviewAsync();
+        }
+    }
+
+    private async Task LoadMissingCutsFromCutPlanAsync(bool showFailureAsStatus)
+    {
+        var result = await _getMissingCutsFromCutPlanHandler!.HandleAsync(
+            new GetMissingCutsFromCutPlanQuery(
+                _currentProjectId!.Value,
+                ResolveMissingCutScope(MissingCutFrom),
+                ResolveMissingCutScope(MissingCutTo),
+                GetActiveVersionFilter()));
+
+        if (result.IsFailure || result.Value is null)
+        {
+            MissingCutsSummary = showFailureAsStatus
+                ? result.Error ?? "缺卡检测失败。"
+                : string.Empty;
+            OnPropertyChanged(nameof(HasMissingCutItems));
+            return;
+        }
+
+        foreach (var issue in result.Value.Issues)
+        {
+            MissingCutItems.Add(new MissingCutItemViewModel(
+                issue.CutNumber.ToString(),
+                issue.IssueType,
+                issue.Reason));
+        }
+
+        OnPropertyChanged(nameof(HasMissingCutItems));
+
+        if (result.Value.Issues.Count == 0)
+        {
+            MissingCutsSummary = $"C{result.Value.Scope.From.Cut:D3}-C{result.Value.Scope.To.Cut:D3} 范围内无缺卡、未挂载或失联。";
+            if (showFailureAsStatus)
+            {
+                StatusMessage = MissingCutsSummary;
+                await LoadRenamePreviewAsync();
+            }
+
+            return;
+        }
+
+        var groups = result.Value.Issues
+            .GroupBy(issue => issue.IssueType)
+            .Select(group =>
+            {
+                var labels = string.Join(", ", group.Select(issue => issue.CutNumber.ToString()));
+                return $"{group.Key} {group.Count()} 个：{labels}";
+            });
+        MissingCutsSummary = string.Join("；", groups);
 
         if (showFailureAsStatus)
         {
@@ -2113,9 +2311,86 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private static int? ResolveMissingCutScope(int value) => value > 0 ? value : null;
 
-    private bool CanPickFolder() => !IsBusy;
+    private bool CanPickFolder() => !IsBusy && !IsFolderProject;
 
-    private bool CanScan() => !IsBusy && !string.IsNullOrWhiteSpace(SourcePath);
+    private bool CanScan() => !IsBusy && !IsFolderProject && !string.IsNullOrWhiteSpace(SourcePath);
+
+    private bool CanManageFolderAssets() => !IsBusy && IsFolderProject && _currentProjectId is not null;
+
+    partial void OnIsFolderProjectChanged(bool value)
+    {
+        OnPropertyChanged(nameof(UsesScanWorkflow));
+        NotifyCommandsChanged();
+    }
+
+    private void UpdateFolderProjectMode()
+    {
+        IsFolderProject = _currentProjectId is not null
+            && _projectFolderStore is not null
+            && _projectFolderStore.TryGetFolder(_currentProjectId.Value, out _);
+    }
+
+    private async Task ImportProjectSourcesAsync(IReadOnlyList<string> sourcePaths)
+    {
+        if (_importProjectAssetsHandler is null || _currentProjectId is null || sourcePaths.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            IsBusy = true;
+            var result = await _importProjectAssetsHandler.HandleAsync(
+                new ImportProjectAssetsCommand(_currentProjectId.Value, sourcePaths));
+            if (result.IsFailure || result.Value is null)
+            {
+                StatusMessage = result.Error ?? "导入失败。";
+                return;
+            }
+
+            var skipped = result.Value.SkippedNames.Count == 0
+                ? string.Empty
+                : $"，跳过已存在的 {string.Join("、", result.Value.SkippedNames)}";
+            StatusMessage = $"已复制 {result.Value.CopiedCount} 个文件到 Assets{skipped}。";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"导入出错：{ex.Message}";
+            return;
+        }
+        finally
+        {
+            IsBusy = false;
+            NotifyCommandsChanged();
+        }
+
+        await ListFolderProjectAssetsAsync();
+    }
+
+    private async Task ListFolderProjectAssetsAsync()
+    {
+        if (!IsFolderProject || _currentProjectId is null || _projectFolderStore is null)
+        {
+            return;
+        }
+
+        if (!_projectFolderStore.TryGetFolder(_currentProjectId.Value, out var projectFolder))
+        {
+            StatusMessage = "找不到这个项目的文件夹。";
+            return;
+        }
+
+        var assetsPath = ProjectFolderLayout.AssetsPath(projectFolder);
+        if (!Directory.Exists(assetsPath))
+        {
+            StatusMessage = "项目的 Assets 文件夹不存在。";
+            return;
+        }
+
+        ScanRecursive = true;
+        SourcePath = assetsPath;
+        await ScanAsync();
+    }
 
     private bool CanOpenSettings() => !IsBusy && !string.IsNullOrWhiteSpace(SourcePath);
 
@@ -2123,15 +2398,20 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private bool CanImportProjectConfig() => !IsBusy;
 
-    private bool CanExport() => !IsBusy && _currentSessionId is not null;
+    private bool CanExport() => !IsBusy && CanExportReports();
 
     private bool CanExecuteRename() => !IsBusy && _currentSessionId is not null;
 
     private bool CanExecuteArchive() => !IsBusy && _currentSessionId is not null;
 
-    private bool CanDetectMissingCuts() => !IsBusy && _currentSessionId is not null;
+    private bool CanDetectMissingCuts() => !IsBusy && CanExportReports();
 
-    private bool CanExportMissingCuts() => !IsBusy && _currentSessionId is not null;
+    private bool CanExportMissingCuts() => !IsBusy && CanExportReports();
+
+    private bool CanExportReports() =>
+        _usingCutPlan
+            ? _currentProjectId is not null
+            : _currentSessionId is not null;
 
     private bool CanDetectFrameSequences() => !IsBusy && _currentSessionId is not null;
 
@@ -2141,7 +2421,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private bool CanUndo() => !IsBusy && UndoableCount > 0;
 
-    private bool CanInsertCut() => !IsBusy && _currentSessionId is not null && InsertAfterCut > 0;
+    private bool CanInsertCut() =>
+        !IsBusy
+        && InsertAfterCut > 0
+        && (_usingCutPlan ? _currentProjectId is not null : _currentSessionId is not null);
 
     private bool CanBatchAutoNumber() => !IsBusy && _currentSessionId is not null && InsertAfterCut > 0;
 
@@ -2155,6 +2438,9 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         PickFolderCommand.NotifyCanExecuteChanged();
         ScanCommand.NotifyCanExecuteChanged();
+        ImportProjectFilesCommand.NotifyCanExecuteChanged();
+        ImportProjectFolderCommand.NotifyCanExecuteChanged();
+        RefreshFolderAssetsCommand.NotifyCanExecuteChanged();
         OpenSettingsCommand.NotifyCanExecuteChanged();
         ExportCutListCommand.NotifyCanExecuteChanged();
         ExportProgressReportCommand.NotifyCanExecuteChanged();
@@ -2179,6 +2465,13 @@ public partial class MainWindowViewModel : ViewModelBase
         ToggleSequencePlaybackCommand.NotifyCanExecuteChanged();
         PreviousSequenceFrameCommand.NotifyCanExecuteChanged();
         NextSequenceFrameCommand.NotifyCanExecuteChanged();
+        AddCutCommand.NotifyCanExecuteChanged();
+        RemoveSelectedCutCommand.NotifyCanExecuteChanged();
+        UnmountSelectedCommand.NotifyCanExecuteChanged();
+        MountSelectedUnmountedFileCommand.NotifyCanExecuteChanged();
+        RelocateSelectedMountCommand.NotifyCanExecuteChanged();
+        SaveSelectedCutEditsCommand.NotifyCanExecuteChanged();
+        PickCutSourceFileCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedProjectChanged(ProjectListItemViewModel? value)
@@ -2194,6 +2487,10 @@ public partial class MainWindowViewModel : ViewModelBase
     partial void OnSelectedPreviewRowChanged(PreviewRowViewModel? value)
     {
         SyncSelectedCutEditorFromRow(value);
+        _highlightFromFile = false;
+        RefreshLinkHighlights();
+        StopPreviewPlaybackInternal();
+        IsPreviewingScannedFile = false;
 
         if (!_suppressPreviewSelectionEvents && IsSequencePlaying)
         {
@@ -2209,6 +2506,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (value is null)
         {
+            _previewLoadVersion++;
             PreviewCaption = "选择左侧列表中的文件以预览。";
             OnPropertyChanged(nameof(HasPreviewImage));
             return;
@@ -2225,20 +2523,32 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (!File.Exists(value.FullPath))
         {
+            _previewLoadVersion++;
             PreviewCaption = $"{PreviewCaption}（文件不存在）";
             OnPropertyChanged(nameof(HasPreviewImage));
             return;
         }
 
+        _ = LoadPreviewImageAsync(value, ++_previewLoadVersion);
+    }
+
+    private async Task LoadPreviewImageAsync(PreviewRowViewModel value, int version)
+    {
         try
         {
             if (ImagePreviewSupport.IsClipFile(value.FullPath))
             {
-                var clipInfo = _clipPreviewService.TryRead(value.FullPath);
+                PreviewCaption = $"{PreviewCaption} · 正在读取 CLIP 预览，窗口可以继续操作。";
+                var clipInfo = await Task.Run(() => _clipPreviewService.TryRead(value.FullPath));
+                if (version != _previewLoadVersion)
+                {
+                    return;
+                }
+
                 var previewPath = clipInfo?.PreviewImagePath;
                 if (string.IsNullOrWhiteSpace(previewPath) || !File.Exists(previewPath))
                 {
-                    PreviewCaption = $"{PreviewCaption}（CLIP 无可提取预览）";
+                    PreviewCaption = $"{value.CutId} · {value.Source}（CLIP 无可提取预览）";
                     OnPropertyChanged(nameof(HasPreviewImage));
                     return;
                 }
@@ -2251,7 +2561,8 @@ public partial class MainWindowViewModel : ViewModelBase
                     : clipInfo?.HasPlayableSidecar == true
                         ? "发现旁边的导出序列/视频，序列播放将使用它们。"
                         : "未检出可解码的セル动画；可从 CSP 导出序列帧或视频作为后备。";
-                PreviewCaption = $"{PreviewCaption} · CLIP 预览 · 时长 {duration} · {notes} {playHint}";
+                var title = value.HasCutId ? $"{value.CutId} · {value.Source}" : $"未识别 · {value.Source}（{value.Message}）";
+                PreviewCaption = $"{title} · CLIP 预览 · 时长 {duration} · {notes} {playHint}";
             }
             else if (value.IsImage)
             {
@@ -2266,10 +2577,16 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch
         {
-            PreviewCaption = $"{PreviewCaption}（无法加载预览）";
+            if (version == _previewLoadVersion)
+            {
+                PreviewCaption = $"{PreviewCaption}（无法加载预览）";
+            }
         }
 
-        OnPropertyChanged(nameof(HasPreviewImage));
+        if (version == _previewLoadVersion)
+        {
+            OnPropertyChanged(nameof(HasPreviewImage));
+        }
     }
 
     partial void OnSourcePathChanged(string value)
@@ -2277,7 +2594,9 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_currentSessionId is not null && value != _sessionSourcePath)
         {
             InvalidateScanSession();
-            StatusMessage = "素材目录已改变，请重新扫描后再执行重命名、归档或导出。";
+            StatusMessage = IsFolderProject
+                ? "素材目录已改变，请刷新列表后再执行重命名、归档或导出。"
+                : "素材目录已改变，请重新扫描后再执行重命名、归档或导出。";
         }
 
         ScanCommand.NotifyCanExecuteChanged();
@@ -2304,7 +2623,7 @@ public partial class MainWindowViewModel : ViewModelBase
     partial void OnInsertAfterCutChanged(int value) => InsertCutCommand.NotifyCanExecuteChanged();
 }
 
-public sealed class PreviewRowViewModel
+public sealed partial class PreviewRowViewModel : ObservableObject
 {
     public PreviewRowViewModel(
         string cutId,
@@ -2322,7 +2641,8 @@ public sealed class PreviewRowViewModel
         double? playbackSeconds = null,
         string? note = null,
         Guid? assetId = null,
-        bool isManuallyEdited = false)
+        bool isManuallyEdited = false,
+        Guid? cardId = null)
     {
         CutId = cutId;
         ParsedCut = parsedCut;
@@ -2339,12 +2659,15 @@ public sealed class PreviewRowViewModel
         PlaybackSeconds = playbackSeconds;
         Note = note ?? string.Empty;
         AssetId = assetId ?? Guid.Empty;
+        CardId = cardId ?? Guid.Empty;
         IsManuallyEdited = isManuallyEdited;
         IsImage = ImagePreviewSupport.IsPreviewableFile(fullPath)
                   || fullPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
     }
 
     public Guid AssetId { get; }
+
+    public Guid CardId { get; }
 
     public double? PlaybackSeconds { get; }
 
@@ -2404,10 +2727,38 @@ public sealed class PreviewRowViewModel
 
     public string NoteDisplay => string.IsNullOrWhiteSpace(Note) ? "—" : Note;
 
+    public bool IsDropTarget { get; private set; }
+
+    public bool IsRowSelected { get; private set; }
+
+    public bool IsLinkHighlighted { get; private set; }
+
     public IBrush RowBackgroundBrush =>
-        IsMissingCut ? new SolidColorBrush(Color.Parse("#FFECEC"))
-        : IsPlaceholder ? new SolidColorBrush(Color.Parse("#FFF8E6"))
-        : Brushes.Transparent;
+        IsDropTarget ? new SolidColorBrush(Color.Parse("#64B5F6"))
+        : IsLinkHighlighted ? new SolidColorBrush(Color.Parse("#C8E6C9"))
+        : IsRowSelected ? new SolidColorBrush(Color.Parse("#90CAF9"))
+        : IsMissingCut ? new SolidColorBrush(Color.Parse("#F8E6E6"))
+        : IsPlaceholder ? Brushes.White
+        : new SolidColorBrush(Color.Parse("#E0E0E0"));
+
+    public void SetVisualState(bool isSelected, bool isLinked, bool isDropTarget)
+    {
+        IsRowSelected = isSelected;
+        IsLinkHighlighted = isLinked;
+        IsDropTarget = isDropTarget;
+        OnPropertyChanged(nameof(RowBackgroundBrush));
+    }
+
+    public void SetDropTarget(bool isDropTarget)
+    {
+        if (IsDropTarget == isDropTarget)
+        {
+            return;
+        }
+
+        IsDropTarget = isDropTarget;
+        OnPropertyChanged(nameof(RowBackgroundBrush));
+    }
 
     public PreviewRowViewModel WithEdits(
         string cutId,
@@ -2442,7 +2793,8 @@ public sealed class PreviewRowViewModel
             playbackSeconds,
             note,
             assetId,
-            isManuallyEdited);
+            isManuallyEdited,
+            CardId);
 
     public static PreviewRowViewModel FromCatalog(CutLab.App.Services.CutCatalogEntry entry)
     {

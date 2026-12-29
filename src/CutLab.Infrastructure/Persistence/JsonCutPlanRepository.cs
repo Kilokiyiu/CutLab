@@ -1,6 +1,8 @@
 namespace CutLab.Infrastructure.Persistence;
 
 using System.Text.Json;
+using CutLab.Application.Common.Interfaces;
+using CutLab.Application.Projects.ProjectFolder;
 using CutLab.Domain.Cuts;
 using CutLab.Domain.Projects;
 using CutLab.Domain.ValueObjects;
@@ -9,10 +11,12 @@ internal sealed class JsonCutPlanRepository : ICutPlanRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _storeDirectory;
+    private readonly IProjectFolderStore? _folderStore;
 
-    public JsonCutPlanRepository(string storeDirectory)
+    public JsonCutPlanRepository(string storeDirectory, IProjectFolderStore? folderStore = null)
     {
         _storeDirectory = storeDirectory;
+        _folderStore = folderStore;
         Directory.CreateDirectory(_storeDirectory);
     }
 
@@ -47,7 +51,11 @@ internal sealed class JsonCutPlanRepository : ICutPlanRepository
     public async Task SaveAsync(CutPlan plan, CancellationToken cancellationToken = default)
     {
         var path = GetPath(plan.ProjectId);
-        Directory.CreateDirectory(_storeDirectory);
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
 
         var tempPath = path + ".tmp";
         await using (var stream = File.Create(tempPath))
@@ -59,14 +67,24 @@ internal sealed class JsonCutPlanRepository : ICutPlanRepository
         File.Delete(tempPath);
     }
 
-    private string GetPath(ProjectId projectId) => Path.Combine(_storeDirectory, $"{projectId.Value}.json");
+    private string GetPath(ProjectId projectId)
+    {
+        if (_folderStore is not null && _folderStore.TryGetFolder(projectId, out var projectFolder))
+        {
+            return ProjectFolderLayout.CutPlanFilePath(projectFolder);
+        }
+
+        return Path.Combine(_storeDirectory, $"{projectId.Value}.json");
+    }
 
     private sealed class CutPlanDto
     {
-        public int SchemaVersion { get; set; } = 1;
+        public int SchemaVersion { get; set; } = 2;
         public Guid Id { get; set; }
         public Guid ProjectId { get; set; }
         public string SourcePath { get; set; } = string.Empty;
+        public List<string> ScannedFolders { get; set; } = [];
+        public bool ManualMountWorkflowReady { get; set; }
         public List<CutCardDto> Cards { get; set; } = [];
         public List<string> ManuallyUnmountedPaths { get; set; } = [];
         public List<UnmountedFileDto> UnmountedFiles { get; set; } = [];
@@ -74,9 +92,12 @@ internal sealed class JsonCutPlanRepository : ICutPlanRepository
         public static CutPlanDto FromDomain(CutPlan plan) =>
             new()
             {
+                SchemaVersion = 2,
                 Id = plan.Id,
                 ProjectId = plan.ProjectId.Value,
                 SourcePath = plan.SourcePath,
+                ScannedFolders = plan.ScannedFolders.ToList(),
+                ManualMountWorkflowReady = plan.ManualMountWorkflowReady,
                 Cards = plan.Cards.Select(CutCardDto.FromDomain).ToList(),
                 ManuallyUnmountedPaths = plan.ManuallyUnmountedPaths.ToList(),
                 UnmountedFiles = plan.UnmountedFiles.Select(UnmountedFileDto.FromDomain).ToList()
@@ -89,7 +110,9 @@ internal sealed class JsonCutPlanRepository : ICutPlanRepository
                 Cards.Select(card => card.ToDomain()),
                 ManuallyUnmountedPaths,
                 UnmountedFiles.Select(file => file.ToDomain()),
-                SourcePath);
+                SourcePath,
+                ScannedFolders,
+                ManualMountWorkflowReady);
     }
 
     private sealed class CutCardDto

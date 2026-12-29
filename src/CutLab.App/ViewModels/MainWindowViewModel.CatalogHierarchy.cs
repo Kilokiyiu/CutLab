@@ -12,6 +12,8 @@ public partial class MainWindowViewModel
 {
     private readonly Stack<string> _editUndoStack = new();
     private readonly Stack<string> _editRedoStack = new();
+    private readonly Stack<CutLab.Domain.Cuts.CutPlan> _cutPlanUndoStack = new();
+    private readonly Stack<CutLab.Domain.Cuts.CutPlan> _cutPlanRedoStack = new();
     private bool _suppressHierarchySelection;
     private bool _suppressVisibleRebuild;
     private bool _loadingCatalog;
@@ -133,7 +135,10 @@ public partial class MainWindowViewModel
 
         if (_usingCutPlan)
         {
+            // 保存可以在后台完成。刷新文件树和按钮状态必须留在当前线程，否则 Avalonia 会因跨线程访问退出。
             Task.Run(() => PersistCutPlanAsync()).GetAwaiter().GetResult();
+            RefreshUnmountedFiles();
+            RefreshScannedFiles();
             return;
         }
 
@@ -169,16 +174,38 @@ public partial class MainWindowViewModel
 
     private void PushEditUndoSnapshot()
     {
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            _cutPlanUndoStack.Push(_currentCutPlan.Clone());
+            _cutPlanRedoStack.Clear();
+            UpdateEditUndoState();
+            return;
+        }
+
         var snapshot = JsonSerializer.Serialize(PreviewItems.Select(ToCatalogEntry).ToList());
         _editUndoStack.Push(snapshot);
         _editRedoStack.Clear();
         UpdateEditUndoState();
     }
 
+    private void DiscardLatestEditUndoSnapshot()
+    {
+        if (_usingCutPlan && _cutPlanUndoStack.Count > 0)
+        {
+            _cutPlanUndoStack.Pop();
+        }
+        else if (_editUndoStack.Count > 0)
+        {
+            _editUndoStack.Pop();
+        }
+
+        UpdateEditUndoState();
+    }
+
     private void UpdateEditUndoState()
     {
-        CanUndoEdit = _editUndoStack.Count > 0 || UndoableCount > 0;
-        CanRedoEdit = _editRedoStack.Count > 0;
+        CanUndoEdit = _cutPlanUndoStack.Count > 0 || _editUndoStack.Count > 0 || UndoableCount > 0;
+        CanRedoEdit = _cutPlanRedoStack.Count > 0 || _editRedoStack.Count > 0;
         UndoEditCommand.NotifyCanExecuteChanged();
         RedoEditCommand.NotifyCanExecuteChanged();
     }
@@ -187,6 +214,8 @@ public partial class MainWindowViewModel
     {
         _editUndoStack.Clear();
         _editRedoStack.Clear();
+        _cutPlanUndoStack.Clear();
+        _cutPlanRedoStack.Clear();
         UpdateEditUndoState();
     }
 
@@ -283,6 +312,18 @@ public partial class MainWindowViewModel
     [RelayCommand(CanExecute = nameof(CanUndoEditAction))]
     private async Task UndoEditAsync()
     {
+        if (_usingCutPlan && _currentCutPlan is not null && _cutPlanUndoStack.Count > 0)
+        {
+            _cutPlanRedoStack.Push(_currentCutPlan.Clone());
+            var previous = _cutPlanUndoStack.Pop();
+            _currentCutPlan = previous;
+            await PersistCutPlanKeepingPlanAsync();
+            ShowCutPlan(previous);
+            UpdateEditUndoState();
+            StatusMessage = "已撤销镜头卡编辑。磁盘文件没有改动。";
+            return;
+        }
+
         if (_editUndoStack.Count > 0)
         {
             var previous = _editUndoStack.Pop();
@@ -301,11 +342,24 @@ public partial class MainWindowViewModel
         }
     }
 
-    private bool CanUndoEditAction() => !IsBusy && (_editUndoStack.Count > 0 || UndoableCount > 0);
+    private bool CanUndoEditAction() =>
+        !IsBusy && (_cutPlanUndoStack.Count > 0 || _editUndoStack.Count > 0 || UndoableCount > 0);
 
     [RelayCommand(CanExecute = nameof(CanRedoEditAction))]
-    private void RedoEdit()
+    private async Task RedoEditAsync()
     {
+        if (_usingCutPlan && _currentCutPlan is not null && _cutPlanRedoStack.Count > 0)
+        {
+            _cutPlanUndoStack.Push(_currentCutPlan.Clone());
+            var restored = _cutPlanRedoStack.Pop();
+            _currentCutPlan = restored;
+            await PersistCutPlanKeepingPlanAsync();
+            ShowCutPlan(restored);
+            UpdateEditUndoState();
+            StatusMessage = "已重做镜头卡编辑。磁盘文件没有改动。";
+            return;
+        }
+
         if (_editRedoStack.Count == 0)
         {
             return;
@@ -319,10 +373,10 @@ public partial class MainWindowViewModel
         StatusMessage = "已重做卡目录编辑。";
     }
 
-    private bool CanRedoEditAction() => !IsBusy && _editRedoStack.Count > 0;
+    private bool CanRedoEditAction() => !IsBusy && (_cutPlanRedoStack.Count > 0 || _editRedoStack.Count > 0);
 
     [RelayCommand(CanExecute = nameof(CanSaveSelectedCut))]
-    private void SaveSelectedCutEdits()
+    private async Task SaveSelectedCutEdits()
     {
         if (SelectedPreviewRow is null || _currentProjectId is null)
         {
@@ -358,6 +412,38 @@ public partial class MainWindowViewModel
         var sourcePath = string.IsNullOrWhiteSpace(SelectedCutSourcePath)
             ? SelectedPreviewRow.FullPath
             : SelectedCutSourcePath.Trim();
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            var card = FindCardForRow(SelectedPreviewRow);
+            if (card is not null)
+            {
+                if (parsed is not null)
+                {
+                    var changed = _currentCutPlan.ChangeCutNumber(card.Id, parsed.Value);
+                    if (changed.IsFailure)
+                    {
+                        DiscardLatestEditUndoSnapshot();
+                        StatusMessage = changed.Error ?? "改号失败。";
+                        return;
+                    }
+                }
+
+                _currentCutPlan.UpdateCardNote(card.Id, note);
+                if (!string.IsNullOrWhiteSpace(sourcePath)
+                    && File.Exists(sourcePath)
+                    && !string.Equals(sourcePath, SelectedPreviewRow.FullPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    await TryMountFileOntoCardAsync(card, sourcePath, SelectedPreviewRow.AssetTypeLabel);
+                    card = FindCardForRow(SelectedPreviewRow) ?? card;
+                }
+
+                PersistCurrentCatalog();
+                ShowCutPlan(_currentCutPlan);
+                StatusMessage = $"已保存卡「{card.CutNumber}」的修改。";
+                return;
+            }
+        }
 
         // 绑定到真实存在的文件后，这张卡就不再是空卡。
         var isPlaceholder = SelectedPreviewRow.IsPlaceholder;
@@ -419,13 +505,28 @@ public partial class MainWindowViewModel
             scene = 1;
         }
 
-        var nextCut = PreviewItems
-            .Where(row => row.Episode == episode && row.Scene == scene && row.ParsedCut is not null)
-            .Select(row => row.ParsedCut!.Value.Cut)
+        var nextCut = (_usingCutPlan && _currentCutPlan is not null
+                ? _currentCutPlan.Cards
+                    .Where(card => card.CutNumber.Episode == episode && card.CutNumber.Scene == scene)
+                    .Select(card => card.CutNumber.Cut)
+                : PreviewItems
+                    .Where(row => row.Episode == episode && row.Scene == scene && row.ParsedCut is not null)
+                    .Select(row => row.ParsedCut!.Value.Cut))
             .DefaultIfEmpty(0)
             .Max() + 1;
 
         var cutNumber = new CutNumber(episode, scene, nextCut);
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            var added = _currentCutPlan.AddCard(cutNumber);
+            if (added.IsFailure)
+            {
+                DiscardLatestEditUndoSnapshot();
+                StatusMessage = added.Error ?? "新建卡失败。";
+                return;
+            }
+        }
+
         var row = new PreviewRowViewModel(
             cutNumber.ToString(),
             cutNumber,
@@ -441,6 +542,15 @@ public partial class MainWindowViewModel
             note: string.Empty,
             assetId: Guid.NewGuid(),
             isManuallyEdited: true);
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            PersistCurrentCatalog();
+            ShowCutPlan(_currentCutPlan);
+            SelectedPreviewRow = PreviewItems.FirstOrDefault(item => item.ParsedCut == cutNumber) ?? SelectedPreviewRow;
+            StatusMessage = $"已新建卡 {cutNumber}。可在右侧补充说明或挂载素材。";
+            return;
+        }
 
         PreviewItems.Add(row);
         PersistCurrentCatalog();
@@ -471,6 +581,23 @@ public partial class MainWindowViewModel
         }
 
         PushEditUndoSnapshot();
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            var card = FindCardForRow(SelectedPreviewRow);
+            if (card is not null)
+            {
+                _currentCutPlan.RemoveCard(card.Id);
+            }
+        }
+
+        if (_usingCutPlan && _currentCutPlan is not null)
+        {
+            PersistCurrentCatalog();
+            ShowCutPlan(_currentCutPlan);
+            StatusMessage = $"已移除「{label}」。原文件仍在磁盘上，并回到未挂载列表。";
+            return;
+        }
+
         PreviewItems.Remove(SelectedPreviewRow);
         PersistCurrentCatalog();
         RebuildHierarchyTree();
@@ -498,21 +625,35 @@ public partial class MainWindowViewModel
         }
 
         SelectedCutSourcePath = path;
-        SaveSelectedCutEdits();
+        if (_usingCutPlan && _currentCutPlan is not null && SelectedPreviewRow is not null)
+        {
+            var card = FindCardForRow(SelectedPreviewRow);
+            if (card is null)
+            {
+                StatusMessage = "请先选中要挂载的镜头卡。";
+                return;
+            }
+
+            await TryMountFileOntoCardAsync(card, path, SelectedPreviewRow.AssetTypeLabel);
+            return;
+        }
+
+        await SaveSelectedCutEdits();
     }
 
     private bool CanPickCutSource() => !IsBusy && HasSelectedCut;
 
         [RelayCommand(CanExecute = nameof(CanOpenPlaybackWindow))]
-    private void OpenPlaybackWindow()
+    private async Task OpenPlaybackWindowAsync()
     {
         var source = VisiblePreviewItems.Count > 0
             ? VisiblePreviewItems.ToList()
             : PreviewItems.ToList();
-        var frames = BuildSequenceFramesFrom(source);
+        StatusMessage = "正在准备独立播放，窗口可以继续操作。";
+        var frames = await Task.Run(() => BuildSequenceFramesFrom(source));
         if (frames.Count == 0)
         {
-            StatusMessage = "没有可播放的内容。请先在卡目录中加入图片或 .clip。";
+            StatusMessage = "没有可播放的内容。请先给卡挂上图片或 .clip。";
             return;
         }
 
@@ -711,6 +852,12 @@ private void RebuildHierarchyTree()
         SaveSelectedCutEditsCommand.NotifyCanExecuteChanged();
         RemoveSelectedCutCommand.NotifyCanExecuteChanged();
         PickCutSourceFileCommand.NotifyCanExecuteChanged();
+        UnmountSelectedCommand.NotifyCanExecuteChanged();
+        MountSelectedUnmountedFileCommand.NotifyCanExecuteChanged();
+        RelocateSelectedMountCommand.NotifyCanExecuteChanged();
+        AddCutCommand.NotifyCanExecuteChanged();
+        RefreshSelectedCardMounts();
+        AdoptSelectedMountCommand.NotifyCanExecuteChanged();
     }
 
     private static int? ParsePositiveInt(string? text)

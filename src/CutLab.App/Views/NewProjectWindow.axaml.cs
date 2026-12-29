@@ -22,10 +22,10 @@ public partial class NewProjectWindow : Window
     private async void BrowseButton_OnClick(object? sender, RoutedEventArgs e)
     {
         var dialogService = Program.Services.GetRequiredService<IFileDialogService>();
-        var folder = await dialogService.PickFolderAsync();
+        var folder = await dialogService.PickFolderAsync("选择项目存放位置");
         if (!string.IsNullOrWhiteSpace(folder))
         {
-            ViewModel.SourcePath = folder;
+            ViewModel.ParentFolderPath = folder;
         }
     }
 

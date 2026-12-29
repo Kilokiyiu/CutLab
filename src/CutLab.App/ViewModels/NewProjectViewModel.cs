@@ -2,12 +2,11 @@ namespace CutLab.App.ViewModels;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using CutLab.Application.Projects.CreateProject;
+using CutLab.Application.Projects.ProjectFolder;
 using CutLab.Application.Projects.Templates;
-using CutLab.Domain.Projects;
 using CutLab.Application.Common;
 
-public sealed record NewProjectDialogResult(CreateProjectCommand Command, string SourcePath);
+public sealed record NewProjectDialogResult(CreateProjectFolderCommand Command);
 
 public partial class NewProjectViewModel : ViewModelBase
 {
@@ -35,10 +34,10 @@ public partial class NewProjectViewModel : ViewModelBase
     private int _episode = 1;
 
     [ObservableProperty]
-    private string _sourcePath = string.Empty;
+    private string _parentFolderPath = string.Empty;
 
     [ObservableProperty]
-    private string _rootPath = string.Empty;
+    private string _projectFolderPreview = string.Empty;
 
     [ObservableProperty]
     private string _namingTemplate = "EP{EP:02}_S{SC:02}_C{CUT:03}_{TYPE}";
@@ -60,19 +59,9 @@ public partial class NewProjectViewModel : ViewModelBase
 
     partial void OnSelectedTemplateChanged(ProjectTemplateSummary? value) => ApplySelectedTemplate();
 
-    partial void OnSourcePathChanged(string value)
-    {
-        if (string.IsNullOrWhiteSpace(Name))
-        {
-            Name = Path.GetFileName(value.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        }
+    partial void OnNameChanged(string value) => RefreshProjectFolderPreview();
 
-        if (string.IsNullOrWhiteSpace(RootPath))
-        {
-            RootPath = Path.GetDirectoryName(value.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                ?? value;
-        }
-    }
+    partial void OnParentFolderPathChanged(string value) => RefreshProjectFolderPreview();
 
     [RelayCommand]
     private void ApplySelectedTemplate()
@@ -100,22 +89,22 @@ public partial class NewProjectViewModel : ViewModelBase
     {
         ErrorMessage = string.Empty;
 
-        if (string.IsNullOrWhiteSpace(Name))
+        if (!ProjectFolderLayout.TryGetFolderName(Name, out var folderName, out var nameError))
         {
-            ErrorMessage = "项目名称不能为空。";
+            ErrorMessage = nameError;
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(SourcePath) || !Directory.Exists(SourcePath))
+        if (string.IsNullOrWhiteSpace(ParentFolderPath) || !Directory.Exists(ParentFolderPath))
         {
-            ErrorMessage = "请选择有效的素材文件夹。";
+            ErrorMessage = "请选择有效的项目存放位置。";
             return false;
         }
 
-        var rootPath = string.IsNullOrWhiteSpace(RootPath) ? SourcePath : RootPath.Trim();
-        if (string.IsNullOrWhiteSpace(rootPath))
+        var projectFolder = Path.Combine(ParentFolderPath.Trim(), folderName);
+        if (Directory.Exists(projectFolder) || File.Exists(projectFolder))
         {
-            ErrorMessage = "归档根路径不能为空。";
+            ErrorMessage = "这个位置已经有同名文件夹或文件。";
             return false;
         }
 
@@ -124,18 +113,28 @@ public partial class NewProjectViewModel : ViewModelBase
             .ToList();
 
         Result = new NewProjectDialogResult(
-            new CreateProjectCommand(
+            new CreateProjectFolderCommand(
+                ParentFolderPath.Trim(),
                 Name.Trim(),
                 Episode,
                 NamingTemplate,
                 ArchivePathPattern,
                 folders,
-                rootPath,
                 RecognitionPatternsText,
-                TypeSuffixesText),
-            SourcePath.Trim());
+                TypeSuffixesText));
 
         return true;
+    }
+
+    private void RefreshProjectFolderPreview()
+    {
+        if (string.IsNullOrWhiteSpace(ParentFolderPath) || string.IsNullOrWhiteSpace(Name))
+        {
+            ProjectFolderPreview = string.Empty;
+            return;
+        }
+
+        ProjectFolderPreview = Path.Combine(ParentFolderPath.Trim(), Name.Trim());
     }
 
     private static string TypeSuffixesTextFromTemplate(ProjectTemplateDefinition template) =>

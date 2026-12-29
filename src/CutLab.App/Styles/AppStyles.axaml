@@ -120,11 +120,11 @@
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem:selected /template/ ContentPresenter">
-        <Setter Property="Background" Value="#D6EAF8"/>
+        <Setter Property="Background" Value="#90CAF9"/>
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="#EEF6FC"/>
+        <Setter Property="Background" Value="#F5F9FC"/>
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem /template/ ContentPresenter">
@@ -133,16 +133,25 @@
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem.placeholder-row /template/ ContentPresenter">
-        <Setter Property="Background" Value="#FFF8E6"/>
+        <Setter Property="Background" Value="#FFFFFF"/>
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem.missing-cut-row /template/ ContentPresenter">
-        <Setter Property="Background" Value="#FFECEC"/>
+        <Setter Property="Background" Value="#F8E6E6"/>
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem.reorder-drop-target /template/ ContentPresenter">
-        <Setter Property="Background" Value="#E3F2FD"/>
-        <Setter Property="BorderBrush" Value="#0078D4"/>
+        <Setter Property="Background" Value="#64B5F6"/>
+        <Setter Property="BorderBrush" Value="#1565C0"/>
+        <Setter Property="BorderThickness" Value="3,0,0,0"/>
+    </Style>
+
+    <Style Selector="ListBox#ScannedFileList ListBoxItem:selected /template/ ContentPresenter">
+        <Setter Property="Background" Value="#90CAF9"/>
+    </Style>
+
+    <Style Selector="TreeView#ScanFolderTree TreeViewItem:selected /template/ ContentPresenter">
+        <Setter Property="Background" Value="#90CAF9"/>
     </Style>
 
     <Style Selector="ListBox.shot-list ListBoxItem.reorder-drag-source /template/ ContentPresenter">

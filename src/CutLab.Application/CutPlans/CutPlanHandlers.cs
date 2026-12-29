@@ -111,20 +111,29 @@ public sealed class ApplyScanToCutPlanHandler
         CutPlan plan;
         try
         {
-            plan = await _cutPlanRepository.GetByProjectAsync(command.ProjectId, cancellationToken)
-                   ?? CutPlan.Create(command.ProjectId);
+            var existing = await _cutPlanRepository.GetByProjectAsync(command.ProjectId, cancellationToken);
+            if (existing is null)
+            {
+                plan = CutPlan.Create(command.ProjectId);
+                plan.ReleaseAllMountsForManualWorkflow();
+            }
+            else
+            {
+                plan = existing;
+            }
         }
         catch (InvalidDataException ex)
         {
             return Result.Failure<CutPlan>(ex.Message);
         }
 
-        plan.SetSourcePath(session.SourcePath.Value);
-        plan.ApplyScan(session.Assets.Select(asset => new CutPlanScanItem(
-            asset.OriginalPath,
-            asset.ParsedCut,
-            AssetTypeDisplay.ToLabel(asset.AssetType),
-            asset.VersionTag)));
+        plan.ApplyScan(
+            session.SourcePath.Value,
+            session.Assets.Select(asset => new CutPlanScanItem(
+                asset.OriginalPath,
+                asset.ParsedCut,
+                AssetTypeDisplay.ToLabel(asset.AssetType),
+                asset.VersionTag)));
         await _cutPlanRepository.SaveAsync(plan, cancellationToken);
         return Result.Success(plan);
     }

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CutLab.App.ViewModels;
 
@@ -10,20 +11,38 @@ namespace CutLab.App.Views;
 public partial class MainWindow : Window
 {
     private const double InsertAfterHysteresis = 8;
+    private const string MountFileDragPrefix = "cutlab-mount:";
+    private const double MountFileDragThreshold = 6;
 
     private DropTargetInfo? _activeDropTarget;
     private ListBoxItem? _hysteresisRow;
     private bool _hysteresisInsertAfter;
     private int _highlightedCut = -1;
     private int _dragSourceCut = -1;
+    private ScannedFileViewModel? _pendingMountDragFile;
+    private PointerPressedEventArgs? _pendingMountDragEvent;
+    private Point _pendingMountDragStart;
+    private bool _mountDragInProgress;
+    private Visual? _pendingMountDragSource;
 
     public MainWindow()
     {
         InitializeComponent();
         ShotList.AddHandler(InputElement.PointerPressedEvent, OnShotListPointerPressed, RoutingStrategies.Tunnel);
+        ShotList.AddHandler(InputElement.PointerReleasedEvent, OnShotListPointerReleased, RoutingStrategies.Tunnel);
+        ShotList.SelectionChanged += OnShotListSelectionChanged;
         ShotList.AddHandler(DragDrop.DragOverEvent, OnShotListDragOver);
         ShotList.AddHandler(DragDrop.DropEvent, OnShotListDrop);
+        ScannedFileList.AddHandler(InputElement.PointerPressedEvent, OnScannedFileListPointerPressed, RoutingStrategies.Tunnel);
+        ScannedFileList.AddHandler(InputElement.PointerMovedEvent, OnScannedFileListPointerMoved, RoutingStrategies.Tunnel);
+        ScannedFileList.AddHandler(InputElement.PointerReleasedEvent, OnScannedFileListPointerReleased, RoutingStrategies.Tunnel);
+        ScanFolderTree.AddHandler(InputElement.PointerPressedEvent, OnScanFolderTreePointerPressed, RoutingStrategies.Tunnel);
+        ScanFolderTree.AddHandler(InputElement.PointerMovedEvent, OnScanFolderTreePointerMoved, RoutingStrategies.Tunnel);
+        ScanFolderTree.AddHandler(InputElement.PointerReleasedEvent, OnScannedFileListPointerReleased, RoutingStrategies.Tunnel);
+        ScanFullscreenFolderList.SelectionChanged += OnScanFullscreenFolderSelectionChanged;
+        AddHandler(DragDrop.DragOverEvent, OnWindowFileDragOver);
         Loaded += OnMainWindowLoaded;
+        Activated += OnMainWindowActivated;
         Closing += OnMainWindowClosing;
         PreviewDrawingOverlay.StrokesChanged += OnPreviewDrawingStrokesChanged;
     }
@@ -43,6 +62,15 @@ public partial class MainWindow : Window
         {
             viewModel.PersistColumnWidths();
             viewModel.StopSequencePlaybackInternal();
+            viewModel.StopPreviewPlaybackInternal();
+        }
+    }
+
+    private async void OnMainWindowActivated(object? sender, EventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            await viewModel.RefreshFolderProjectAssetsIfIdleAsync();
         }
     }
 
@@ -140,11 +168,234 @@ public partial class MainWindow : Window
         ResetDragState(viewModel);
     }
 
+    private void OnShotListPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
+        {
+            return;
+        }
+
+        var row = FindListBoxItem(e.Source as Visual);
+        if (row?.DataContext is PreviewRowViewModel preview)
+        {
+            Dispatcher.UIThread.Post(() => viewModel.PlaySelectedCardPreview(preview));
+        }
+    }
+
+    private void OnShotListSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel
+            || viewModel.IsBusy
+            || viewModel.IsSequencePlaying
+            || ShotList.SelectedItem is not PreviewRowViewModel preview)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() => viewModel.PlaySelectedCardPreview(preview));
+    }
+
+    private void OnScannedFileListPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(ScannedFileList).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        var row = FindListBoxItem(e.Source as Visual);
+        if (row?.DataContext is not ScannedFileViewModel file)
+        {
+            ClearPendingMountDrag();
+            return;
+        }
+
+        _pendingMountDragFile = file;
+        _pendingMountDragEvent = e;
+        _pendingMountDragSource = ScannedFileList;
+        _pendingMountDragStart = e.GetPosition(ScannedFileList);
+    }
+
+    private void OnScanFullscreenFolderSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel
+            || ScanFullscreenFolderList.SelectedItem is not ScanFolderNodeViewModel { IsFolder: true } folder
+            || folder.Group is null)
+        {
+            return;
+        }
+
+        var group = folder.Group;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (DataContext is MainWindowViewModel current)
+            {
+                current.OpenScanFolderCommand.Execute(group);
+            }
+        });
+    }
+
+    private void OnScanFolderTreePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(ScanFolderTree).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        var item = FindTreeViewItem(e.Source as Visual);
+        if (item?.DataContext is not ScanFolderNodeViewModel node)
+        {
+            ClearPendingMountDrag();
+            return;
+        }
+
+        if (node.IsFolder)
+        {
+            node.IsExpanded = true;
+            item.IsExpanded = true;
+            ClearPendingMountDrag();
+            return;
+        }
+
+        if (node.File is not null)
+        {
+            viewModel.PreviewLooseFile(node.File);
+        }
+
+        if (node.File is not { } file)
+        {
+            ClearPendingMountDrag();
+            return;
+        }
+
+        _pendingMountDragFile = file;
+        _pendingMountDragEvent = e;
+        _pendingMountDragSource = ScanFolderTree;
+        _pendingMountDragStart = e.GetPosition(ScanFolderTree);
+    }
+
+    private async void OnScanFolderTreePointerMoved(object? sender, PointerEventArgs e) =>
+        await TryStartMountDragAsync(e, ScanFolderTree);
+
+    private async void OnScannedFileListPointerMoved(object? sender, PointerEventArgs e) =>
+        await TryStartMountDragAsync(e, ScannedFileList);
+
+    private async Task TryStartMountDragAsync(PointerEventArgs e, Visual source)
+    {
+        if (_mountDragInProgress
+            || _pendingMountDragFile is null
+            || _pendingMountDragEvent is null
+            || _pendingMountDragSource != source
+            || DataContext is not MainWindowViewModel viewModel
+            || viewModel.IsBusy)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(source).Properties.IsLeftButtonPressed)
+        {
+            ClearPendingMountDrag();
+            return;
+        }
+
+        var position = e.GetPosition(source);
+        if (Math.Abs(position.X - _pendingMountDragStart.X) < MountFileDragThreshold
+            && Math.Abs(position.Y - _pendingMountDragStart.Y) < MountFileDragThreshold)
+        {
+            return;
+        }
+
+        var file = _pendingMountDragFile;
+        var pressEvent = _pendingMountDragEvent;
+        ClearPendingMountDrag();
+        _mountDragInProgress = true;
+
+        var dragData = new DataTransfer();
+        dragData.Add(DataTransferItem.CreateText(MountFileDragPrefix + file.FullPath));
+        ShowFileDragPreview(file);
+        try
+        {
+            await DragDrop.DoDragDropAsync(pressEvent, dragData, DragDropEffects.Copy);
+        }
+        finally
+        {
+            _mountDragInProgress = false;
+            HideFileDragPreview();
+            ClearDropHighlights();
+        }
+    }
+
+    private void OnScannedFileListPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_mountDragInProgress)
+        {
+            ClearPendingMountDrag();
+        }
+
+        if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
+        {
+            return;
+        }
+
+        if (sender == ScanFolderTree)
+        {
+            var item = FindTreeViewItem(e.Source as Visual);
+            if (item?.DataContext is ScanFolderNodeViewModel { File: { } treeFile })
+            {
+                viewModel.PreviewLooseFile(treeFile);
+            }
+
+            return;
+        }
+
+        var row = FindListBoxItem(e.Source as Visual);
+        if (row?.DataContext is ScannedFileViewModel file)
+        {
+            viewModel.PreviewLooseFile(file);
+        }
+    }
+
+    private void ClearPendingMountDrag()
+    {
+        _pendingMountDragFile = null;
+        _pendingMountDragEvent = null;
+        _pendingMountDragSource = null;
+    }
+
+    private void OnWindowFileDragOver(object? sender, DragEventArgs e)
+    {
+        if (!TryGetMountedFilePath(e, out _))
+        {
+            return;
+        }
+
+        UpdateFileDragPreview(e.GetPosition(FileDragPreviewLayer));
+    }
+
     private void OnShotListDragOver(object? sender, DragEventArgs e)
     {
         if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
         {
             e.DragEffects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        if (TryGetMountedFilePath(e, out _))
+        {
+            var cardRow = FindCardRowAtDrop(e);
+            e.DragEffects = cardRow?.ParsedCut is not null ? DragDropEffects.Copy : DragDropEffects.None;
+            HighlightMountDropTarget(cardRow);
+            UpdateFileDragPreview(e.GetPosition(FileDragPreviewLayer));
             e.Handled = true;
             return;
         }
@@ -191,6 +442,20 @@ public partial class MainWindow : Window
     {
         if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
         {
+            return;
+        }
+
+        if (TryGetMountedFilePath(e, out var filePath))
+        {
+            e.Handled = true;
+            var cardRow = FindCardRowAtDrop(e);
+            if (cardRow is null)
+            {
+                viewModel.StatusMessage = "请把文件拖到要挂载的镜头卡上。";
+                return;
+            }
+
+            await viewModel.MountFileOntoCardAsync(cardRow, filePath);
             return;
         }
 
@@ -271,6 +536,7 @@ public partial class MainWindow : Window
             if (cut == highlightCut)
             {
                 item.Classes.Add("reorder-drop-target");
+                row.SetDropTarget(true);
             }
         }
     }
@@ -286,6 +552,10 @@ public partial class MainWindow : Window
         {
             item.Classes.Remove("reorder-drop-target");
             item.Classes.Remove("reorder-drag-source");
+            if (item.DataContext is PreviewRowViewModel row)
+            {
+                row.SetDropTarget(false);
+            }
         }
 
         _dragSourceCut = -1;
@@ -427,6 +697,74 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private void ShowFileDragPreview(ScannedFileViewModel file)
+    {
+        FileDragPreviewImage.Source = file.Thumbnail;
+        FileDragPreview.IsVisible = true;
+    }
+
+    private void UpdateFileDragPreview(Point position)
+    {
+        if (!FileDragPreview.IsVisible)
+        {
+            return;
+        }
+
+        Canvas.SetLeft(FileDragPreview, position.X + 12);
+        Canvas.SetTop(FileDragPreview, position.Y + 12);
+    }
+
+    private void HideFileDragPreview()
+    {
+        FileDragPreview.IsVisible = false;
+        FileDragPreviewImage.Source = null;
+    }
+
+    private void HighlightMountDropTarget(PreviewRowViewModel? cardRow)
+    {
+        ClearDropHighlights();
+        if (cardRow?.ReorderCut is not int cut)
+        {
+            return;
+        }
+
+        _highlightedCut = cut;
+        foreach (var item in GetVisibleListBoxItems())
+        {
+            if (item.DataContext is PreviewRowViewModel row && row.ReorderCut is int rowCut && rowCut == cut)
+            {
+                item.Classes.Add("reorder-drop-target");
+                row.SetDropTarget(true);
+            }
+        }
+    }
+
+    private static bool TryGetMountedFilePath(DragEventArgs e, out string filePath)
+    {
+        filePath = string.Empty;
+        if (!e.DataTransfer.Formats.Contains(DataFormat.Text))
+        {
+            return false;
+        }
+
+        var text = e.DataTransfer.TryGetText();
+        if (string.IsNullOrWhiteSpace(text) || !text.StartsWith(MountFileDragPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        filePath = text[MountFileDragPrefix.Length..];
+        return !string.IsNullOrWhiteSpace(filePath);
+    }
+
+    private PreviewRowViewModel? FindCardRowAtDrop(DragEventArgs e)
+    {
+        var positionInShotList = e.GetPosition(ShotList);
+        var row = FindListBoxItem(ShotList.InputHitTest(positionInShotList) as Visual)
+                  ?? FindRowAtPosition(positionInShotList);
+        return row?.DataContext as PreviewRowViewModel;
+    }
+
     private static ListBoxItem? FindListBoxItem(Visual? visual)
     {
         while (visual is not null and not ListBoxItem)
@@ -435,6 +773,16 @@ public partial class MainWindow : Window
         }
 
         return visual as ListBoxItem;
+    }
+
+    private static TreeViewItem? FindTreeViewItem(Visual? visual)
+    {
+        while (visual is not null and not TreeViewItem)
+        {
+            visual = visual.GetVisualParent();
+        }
+
+        return visual as TreeViewItem;
     }
 
     private sealed record DropTargetInfo(

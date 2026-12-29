@@ -4,7 +4,9 @@ public interface IFileDialogService
 {
     void SetOwner(object ownerWindow);
 
-    Task<string?> PickFolderAsync();
+    Task<string?> PickFolderAsync(string? title = null);
+
+    Task<IReadOnlyList<string>> PickFilesAsync(string title, IReadOnlyList<string> patterns);
 
     Task<string?> SaveExcelFileAsync(string suggestedFileName);
 

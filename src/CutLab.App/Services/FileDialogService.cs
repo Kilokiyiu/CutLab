@@ -12,7 +12,7 @@ public sealed class FileDialogService : IFileDialogService
         _owner = ownerWindow as Window;
     }
 
-    public async Task<string?> PickFolderAsync()
+    public async Task<string?> PickFolderAsync(string? title = null)
     {
         if (_owner is null)
         {
@@ -21,11 +21,34 @@ public sealed class FileDialogService : IFileDialogService
 
         var folders = await _owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "选择待扫描文件夹",
+            Title = string.IsNullOrWhiteSpace(title) ? "选择待扫描文件夹" : title,
             AllowMultiple = false
         });
 
         return folders.Count > 0 ? folders[0].Path.LocalPath : null;
+    }
+
+    public async Task<IReadOnlyList<string>> PickFilesAsync(string title, IReadOnlyList<string> patterns)
+    {
+        if (_owner is null)
+        {
+            return [];
+        }
+
+        var files = await _owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = true,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("素材文件") { Patterns = patterns.ToList() }
+            ]
+        });
+
+        return files
+            .Select(file => file.Path.LocalPath)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .ToList();
     }
 
     public async Task<string?> SaveExcelFileAsync(string suggestedFileName)

@@ -28,11 +28,14 @@ public static class DependencyInjection
                 "CutLab",
                 "projects");
 
-        services.AddSingleton<IAnimationProjectRepository>(_ => new JsonProjectRepository(storeDirectory));
-        var cutPlanStoreDirectory = Path.Combine(
-            Path.GetDirectoryName(Path.GetFullPath(storeDirectory)) ?? storeDirectory,
-            "cutplans");
-        services.AddSingleton<ICutPlanRepository>(_ => new JsonCutPlanRepository(cutPlanStoreDirectory));
+        var dataRoot = Path.GetDirectoryName(Path.GetFullPath(storeDirectory)) ?? storeDirectory;
+        var folderIndexPath = Path.Combine(dataRoot, "project-folders.json");
+        services.AddSingleton<IProjectFolderStore>(_ => new JsonProjectFolderStore(folderIndexPath));
+        services.AddSingleton<IAnimationProjectRepository>(sp =>
+            new JsonProjectRepository(storeDirectory, sp.GetRequiredService<IProjectFolderStore>()));
+        var cutPlanStoreDirectory = Path.Combine(dataRoot, "cutplans");
+        services.AddSingleton<ICutPlanRepository>(sp =>
+            new JsonCutPlanRepository(cutPlanStoreDirectory, sp.GetRequiredService<IProjectFolderStore>()));
         var legacyCatalogDirectory = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(storeDirectory)) ?? storeDirectory,
             "catalogs");

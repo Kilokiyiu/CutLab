@@ -46,15 +46,15 @@
                 </StackPanel>
 
                 <StackPanel Spacing="4">
-                    <TextBlock Text="素材文件夹"/>
-                    <TextBox Text="{Binding SourcePath}" IsReadOnly="True"/>
-                    <TextBlock Opacity="0.6" FontSize="12" Text="在下一步通过浏览选择文件夹"/>
+                    <TextBlock Text="项目存放位置"/>
+                    <TextBox Text="{Binding ParentFolderPath}" IsReadOnly="True"/>
+                    <TextBlock Opacity="0.6" FontSize="12" Text="软件会在这里新建项目文件夹"/>
                 </StackPanel>
 
                 <StackPanel Spacing="4">
-                    <TextBlock Text="归档根路径"/>
-                    <TextBox Text="{Binding RootPath}"/>
-                    <TextBlock Opacity="0.6" FontSize="12" Text="默认取素材文件夹的上一级目录"/>
+                    <TextBlock Text="将创建的项目文件夹"/>
+                    <TextBox Text="{Binding ProjectFolderPreview}" IsReadOnly="True"/>
+                    <TextBlock Opacity="0.6" FontSize="12" Text="其中会有 Assets、Archive 和 ProjectData"/>
                 </StackPanel>
 
                 <StackPanel Spacing="4">

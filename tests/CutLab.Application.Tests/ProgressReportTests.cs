@@ -43,6 +43,8 @@ public class ExportProgressReportHandlerTests
                 new TemplateNamingService()).HandleAsync(new ScanFolderCommand(projectId, tempDir, false));
 
             var handler = new ExportProgressReportHandler(
+                new JsonCutPlanRepository(Path.Combine(tempDir, "cutplans")),
+                projectRepository,
                 sessionRepository,
                 new MiniExcelProgressReportExportService());
 

@@ -1,6 +1,8 @@
 namespace CutLab.App.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.Threading.Tasks;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -10,8 +12,15 @@ using CutLab.Domain.ValueObjects;
 public partial class MainWindowViewModel
 {
     private DispatcherTimer? _sequenceTimer;
+    private DispatcherTimer? _previewPlayTimer;
     private List<PreviewRowViewModel> _sequenceFrames = [];
+    private List<string> _previewPlayFrames = [];
     private int _sequenceIndex;
+    private int _previewPlayIndex;
+    private int _sequencePrepareVersion;
+    private int _previewPlayVersion;
+    private bool _isPreparingSequence;
+    private double _previewPlaySeconds = 1.0 / 24.0;
     private (string ProjectId, string CutKey, string SourcePath)? _activeDrawing;
     private long _drawingSelectionVersion;
     private Task _pendingDrawingWrite = Task.CompletedTask;
@@ -36,6 +45,9 @@ public partial class MainWindowViewModel
 
     [ObservableProperty]
     private double _drawStrokeWidth = 3;
+
+    [ObservableProperty]
+    private bool _isPreviewingScannedFile;
 
     public bool HasPreviewImage => PreviewImage is not null;
 
@@ -100,23 +112,182 @@ public partial class MainWindowViewModel
         CurrentDrawingStrokes.Count > 0 ? SaveActiveDrawingAsync() : Task.CompletedTask;
 
     [RelayCommand(CanExecute = nameof(CanToggleSequencePlayback))]
-    private void ToggleSequencePlayback()
+    private async Task ToggleSequencePlaybackAsync()
     {
-        if (IsSequencePlaying)
+        if (IsSequencePlaying || _isPreparingSequence)
         {
             StopSequencePlaybackInternal();
             StatusMessage = "序列播放已停止。";
             return;
         }
 
-        StartSequencePlaybackInternal();
+        StopPreviewPlaybackInternal();
+        await StartSequencePlaybackInternalAsync();
+    }
+
+    public void PlaySelectedCardPreview(PreviewRowViewModel row)
+    {
+        if (string.IsNullOrWhiteSpace(row.FullPath) || row.IsPlaceholder)
+        {
+            return;
+        }
+
+        if (IsSequencePlaying || _isPreparingSequence)
+        {
+            return;
+        }
+
+        IsPreviewingScannedFile = false;
+        _ = PlayPreviewPathAsync(row.FullPath, $"{row.CutId} · {row.Source}", row);
+    }
+
+    public void PreviewLooseFile(ScannedFileViewModel file) =>
+        _ = PreviewLooseFileAsync(file);
+
+    public async Task PreviewLooseFileAsync(ScannedFileViewModel file)
+    {
+        IsPreviewingScannedFile = true;
+        await PlayPreviewPathAsync(file.FullPath, $"{file.FileName} · {file.DetailText}", sourceRow: null);
+    }
+
+    public void StopPreviewPlaybackInternal()
+    {
+        _previewPlayVersion++;
+        if (_previewPlayTimer is not null)
+        {
+            _previewPlayTimer.Stop();
+            _previewPlayTimer.Tick -= OnPreviewPlayTick;
+        }
+
+        _previewPlayFrames = [];
+        _previewPlayIndex = 0;
+    }
+
+    private async Task PlayPreviewPathAsync(string path, string caption, PreviewRowViewModel? sourceRow)
+    {
+        if (IsSequencePlaying || _isPreparingSequence)
+        {
+            StopSequencePlaybackInternal();
+        }
+
+        StopPreviewPlaybackInternal();
+        var version = _previewPlayVersion;
+        PreviewCaption = caption;
+
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            PreviewImage?.Dispose();
+            PreviewImage = null;
+            PreviewCaption = $"{caption}（文件不存在）";
+            return;
+        }
+
+        try
+        {
+            if (ImagePreviewSupport.IsClipFile(path))
+            {
+                PreviewCaption = $"{caption} · 正在读取 CLIP 预览，窗口可以继续操作。";
+                var clipInfo = await Task.Run(() => _clipPreviewService.TryRead(path));
+                if (version != _previewPlayVersion)
+                {
+                    return;
+                }
+
+                var previewPath = clipInfo?.PreviewImagePath;
+                if (!string.IsNullOrWhiteSpace(previewPath) && File.Exists(previewPath))
+                {
+                    ReplacePreviewImage(previewPath);
+                }
+
+                var decodeSource = sourceRow ?? new PreviewRowViewModel(
+                    Path.GetFileName(path),
+                    null,
+                    path,
+                    Path.GetFileName(path),
+                    Path.GetFileName(path),
+                    "Preview",
+                    caption);
+                var frames = await Task.Run(() => DecodeSequenceSource(decodeSource));
+                if (version != _previewPlayVersion)
+                {
+                    return;
+                }
+
+                if (frames.Count > 1)
+                {
+                    StartPreviewPlayback(frames);
+                    PreviewCaption = $"{caption} · 正在播放";
+                    StatusMessage = $"正在预览「{Path.GetFileName(path)}」。";
+                    return;
+                }
+
+                PreviewCaption = $"{caption} · CLIP 预览";
+                return;
+            }
+
+            if (ImagePreviewSupport.IsImageFile(path))
+            {
+                ReplacePreviewImage(path);
+                PreviewCaption = caption;
+                return;
+            }
+
+            PreviewCaption = $"{caption}（非图片文件）";
+        }
+        catch
+        {
+            if (version == _previewPlayVersion)
+            {
+                PreviewCaption = $"{caption}（无法加载预览）";
+            }
+        }
+    }
+
+    private void StartPreviewPlayback(List<PreviewRowViewModel> frames)
+    {
+        _previewPlayFrames = frames.Select(frame => frame.FullPath).Where(File.Exists).ToList();
+        if (_previewPlayFrames.Count == 0)
+        {
+            return;
+        }
+
+        _previewPlayIndex = 0;
+        _previewPlaySeconds = frames[0].PlaybackSeconds ?? (1.0 / 24.0);
+        ReplacePreviewImage(_previewPlayFrames[0]);
+        _previewPlayTimer ??= new DispatcherTimer();
+        _previewPlayTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_previewPlaySeconds, 1.0 / 120.0, 30.0));
+        _previewPlayTimer.Tick -= OnPreviewPlayTick;
+        _previewPlayTimer.Tick += OnPreviewPlayTick;
+        _previewPlayTimer.Start();
+    }
+
+    private void OnPreviewPlayTick(object? sender, EventArgs e)
+    {
+        if (_previewPlayFrames.Count == 0)
+        {
+            StopPreviewPlaybackInternal();
+            return;
+        }
+
+        _previewPlayIndex = (_previewPlayIndex + 1) % _previewPlayFrames.Count;
+        ReplacePreviewImage(_previewPlayFrames[_previewPlayIndex]);
+    }
+
+    private void ReplacePreviewImage(string path)
+    {
+        var previous = PreviewImage;
+        PreviewImage = new Bitmap(path);
+        if (!ReferenceEquals(previous, PreviewImage))
+        {
+            previous?.Dispose();
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanStepSequence))]
-    private void PreviousSequenceFrame() => StepSequence(-1);
+    private Task PreviousSequenceFrameAsync() => StepSequenceAsync(-1);
 
     [RelayCommand(CanExecute = nameof(CanStepSequence))]
-    private void NextSequenceFrame() => StepSequence(1);
+    private Task NextSequenceFrameAsync() => StepSequenceAsync(1);
 
     partial void OnSequenceSecondsPerCutChanged(double value)
     {
@@ -130,9 +301,12 @@ public partial class MainWindowViewModel
 
     private bool CanEditDrawing() => !IsBusy && IsDrawModeEnabled && _activeDrawing is not null;
 
-    private bool CanToggleSequencePlayback() => !IsBusy && PreviewItems.Count > 0;
+    private bool CanToggleSequencePlayback() => PreviewItems.Count > 0 || IsSequencePlaying || _isPreparingSequence;
 
     private bool CanStepSequence() => !IsBusy && (_sequenceFrames.Count > 0 || PreviewItems.Count > 0);
+
+    private string ResolveDrawingKey(PreviewRowViewModel row) =>
+        _usingCutPlan && row.CardId != Guid.Empty ? row.CardId.ToString() : row.CutId;
 
     private async Task LoadDrawingForCurrentCutAsync(PreviewRowViewModel? row)
     {
@@ -160,7 +334,7 @@ public partial class MainWindowViewModel
         CutDrawingDocument? document;
         try
         {
-            document = await _cutDrawingStore.LoadAsync(owner, row.CutId);
+            document = await _cutDrawingStore.LoadAsync(owner, ResolveDrawingKey(row));
         }
         catch (Exception ex)
         {
@@ -185,7 +359,7 @@ public partial class MainWindowViewModel
             }
         }
 
-        _activeDrawing = (owner, row.CutId, row.FullPath);
+        _activeDrawing = (owner, ResolveDrawingKey(row), row.FullPath);
         IsDrawModeEnabled = resumeDrawing;
         NotifyDrawingCommandsChanged();
     }
@@ -239,15 +413,96 @@ public partial class MainWindowViewModel
         }
     }
 
-    private void StartSequencePlaybackInternal()
+    private async Task StartSequencePlaybackInternalAsync()
     {
-        _sequenceFrames = BuildSequenceFrames();
-        if (_sequenceFrames.Count == 0)
+        var version = ++_sequencePrepareVersion;
+        _isPreparingSequence = true;
+        StatusMessage = "正在准备序列播放，窗口可以继续操作。较大的 CLIP 需要一些时间解码。";
+        NotifyCommandsChanged();
+
+        var rows = PreviewItems.ToList();
+        var sources = GetSequenceSources(rows);
+        if (sources.Count == 0)
         {
-            StatusMessage = "没有可序列播放的图片或 CLIP 动画。请先扫描；未识别卡号的 .clip 也可直接播放。";
+            _isPreparingSequence = false;
+            StatusMessage = "没有可序列播放的图片或 CLIP 动画。请先给卡挂上素材。";
             return;
         }
 
+        ShowSequenceStillPreview(sources[0]);
+        StatusMessage = "已显示当前镜头静帧，动画仍在后台准备。窗口可以继续操作。";
+
+        _sequenceFrames = [];
+        var started = false;
+        try
+        {
+            foreach (var source in sources)
+            {
+                if (version != _sequencePrepareVersion)
+                {
+                    return;
+                }
+
+                var decoded = await Task.Run(() => DecodeSequenceSource(source));
+                if (version != _sequencePrepareVersion)
+                {
+                    return;
+                }
+
+                _sequenceFrames.AddRange(decoded);
+                if (!started && _sequenceFrames.Count > 0)
+                {
+                    StartPreparedSequencePlayback();
+                    started = true;
+                    StatusMessage = "已开始播放已准备好的镜头，其余 CLIP 仍在后台解码。";
+                }
+                else if (started)
+                {
+                    StatusMessage = $"正在准备后续镜头，已可播放 {_sequenceFrames.Count} 帧。";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _sequencePrepareVersion)
+            {
+                _isPreparingSequence = false;
+                if (!started)
+                {
+                    StatusMessage = $"序列播放准备失败：{ex.Message}";
+                }
+            }
+
+            return;
+        }
+
+        if (version != _sequencePrepareVersion)
+        {
+            return;
+        }
+
+        _isPreparingSequence = false;
+        if (!started || _sequenceFrames.Count == 0)
+        {
+            StatusMessage = "没有可序列播放的图片或 CLIP 动画。请先给卡挂上素材。";
+            return;
+        }
+
+        StatusMessage = $"序列播放准备完成，共 {_sequenceFrames.Count} 帧/镜。";
+        NotifyCommandsChanged();
+    }
+
+    private void ShowSequenceStillPreview(PreviewRowViewModel source)
+    {
+        _suppressPreviewSelectionEvents = true;
+        SelectedPreviewRow = source;
+        _suppressPreviewSelectionEvents = false;
+        SequenceStatusText = $"准备中 · {source.CutId}";
+        PreviewCaption = $"序列播放准备中 · {source.CutId} · {source.Source}";
+    }
+
+    private void StartPreparedSequencePlayback()
+    {
         IsDrawModeEnabled = false;
         _ = LoadDrawingForCurrentCutAsync(null);
         IsSequencePlaying = true;
@@ -259,8 +514,6 @@ public partial class MainWindowViewModel
         _sequenceTimer.Tick -= OnSequenceTick;
         _sequenceTimer.Tick += OnSequenceTick;
         _sequenceTimer.Start();
-
-        StatusMessage = $"开始序列播放，共 {_sequenceFrames.Count} 帧/镜。";
     }
 
     private void ApplySequenceTimerInterval(int index)
@@ -278,6 +531,8 @@ public partial class MainWindowViewModel
 
     public void StopSequencePlaybackInternal()
     {
+        _sequencePrepareVersion++;
+        _isPreparingSequence = false;
         if (_sequenceTimer is not null)
         {
             _sequenceTimer.Stop();
@@ -302,20 +557,59 @@ public partial class MainWindowViewModel
             return;
         }
 
+        if (_isPreparingSequence && _sequenceIndex + 1 >= _sequenceFrames.Count)
+        {
+            ShowSequenceFrame(_sequenceIndex);
+            ApplySequenceTimerInterval(_sequenceIndex);
+            return;
+        }
+
         _sequenceIndex = (_sequenceIndex + 1) % _sequenceFrames.Count;
         ShowSequenceFrame(_sequenceIndex);
         ApplySequenceTimerInterval(_sequenceIndex);
     }
 
-    private void StepSequence(int delta)
+    private async Task StepSequenceAsync(int delta)
     {
         if (_sequenceFrames.Count == 0)
         {
-            _sequenceFrames = BuildSequenceFrames();
+            var version = ++_sequencePrepareVersion;
+            _isPreparingSequence = true;
+            StatusMessage = "正在准备序列帧，窗口可以继续操作。较大的 CLIP 需要一些时间解码。";
+            NotifyCommandsChanged();
+            try
+            {
+                var rows = PreviewItems.ToList();
+                var frames = await Task.Run(() => BuildSequenceFramesFrom(rows));
+                if (version != _sequencePrepareVersion)
+                {
+                    return;
+                }
+
+                _sequenceFrames = frames;
+            }
+            catch (Exception ex)
+            {
+                if (version == _sequencePrepareVersion)
+                {
+                    StatusMessage = $"序列帧准备失败：{ex.Message}";
+                }
+
+                return;
+            }
+            finally
+            {
+                if (version == _sequencePrepareVersion)
+                {
+                    _isPreparingSequence = false;
+                    NotifyCommandsChanged();
+                }
+            }
         }
 
         if (_sequenceFrames.Count == 0)
         {
+            StatusMessage = "没有可序列播放的图片或 CLIP 动画。请先给卡挂上素材。";
             return;
         }
 
@@ -340,9 +634,19 @@ public partial class MainWindowViewModel
     private List<PreviewRowViewModel> BuildSequenceFramesFrom(IEnumerable<PreviewRowViewModel> sourceRows)
     {
         var frames = new List<PreviewRowViewModel>();
+        foreach (var source in GetSequenceSources(sourceRows))
+        {
+            frames.AddRange(DecodeSequenceSource(source));
+        }
+
+        return frames;
+    }
+
+    private static List<PreviewRowViewModel> GetSequenceSources(IEnumerable<PreviewRowViewModel> sourceRows)
+    {
         // Recognized cuts keep cut-number order. Unrecognized .clip files are still
         // playable (grouped by path) so CLIP Studio animations without a cut id work.
-        var groups = sourceRows
+        return sourceRows
             .Where(row => row.IsImage
                           && !row.IsPlaceholder
                           && File.Exists(row.FullPath)
@@ -351,24 +655,58 @@ public partial class MainWindowViewModel
                 ? $"cut:{row.ParsedCut?.Episode}:{row.ParsedCut?.Scene}:{row.ParsedCut?.Cut}:{row.ParsedCut?.InsertSuffix}:{row.ReorderCut}"
                 : $"clip:{row.FullPath}")
             .OrderBy(group => group.Key.StartsWith("cut:", StringComparison.Ordinal) ? 0 : 1)
-            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
+            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.FirstOrDefault(row =>
+                                 ImagePreviewSupport.IsImageFile(row.FullPath)
+                                 && !ImagePreviewSupport.IsClipFile(row.FullPath))
+                             ?? group.First())
+            .ToList();
+    }
 
-        foreach (var group in groups)
+    private List<PreviewRowViewModel> DecodeSequenceSource(PreviewRowViewModel best)
+    {
+        var frames = new List<PreviewRowViewModel>();
+        if (ImagePreviewSupport.IsClipFile(best.FullPath))
         {
-            var best = group.FirstOrDefault(row =>
-                           ImagePreviewSupport.IsImageFile(row.FullPath)
-                           && !ImagePreviewSupport.IsClipFile(row.FullPath))
-                       ?? group.First();
-
-            if (ImagePreviewSupport.IsClipFile(best.FullPath))
+            var internalPlayback = _clipPreviewService.EnsureAnimationPlayback(best.FullPath);
+            if (internalPlayback is { FramePaths.Count: > 0 })
             {
-                var internalPlayback = _clipPreviewService.EnsureAnimationPlayback(best.FullPath);
-                if (internalPlayback is { FramePaths.Count: > 0 })
+                var seconds = internalPlayback.FrameRate > 0
+                    ? 1.0 / internalPlayback.FrameRate
+                    : 1.0 / 24.0;
+                foreach (var framePath in internalPlayback.FramePaths)
                 {
-                    var seconds = internalPlayback.FrameRate > 0
-                        ? 1.0 / internalPlayback.FrameRate
-                        : 1.0 / 24.0;
-                    foreach (var framePath in internalPlayback.FramePaths)
+                    frames.Add(new PreviewRowViewModel(
+                        best.CutId,
+                        best.ParsedCut,
+                        framePath,
+                        Path.GetFileName(framePath),
+                        best.Target,
+                        best.Status,
+                        "CLIP 内部动画帧",
+                        best.Episode,
+                        best.Scene,
+                        best.AssetTypeLabel,
+                        playbackSeconds: seconds));
+                }
+
+                return frames;
+            }
+
+            var clipInfo = _clipPreviewService.TryRead(best.FullPath);
+            if (!string.IsNullOrWhiteSpace(clipInfo?.SidecarImageSequenceDirectory)
+                && Directory.Exists(clipInfo.SidecarImageSequenceDirectory))
+            {
+                var sequenceFrames = Directory
+                    .EnumerateFiles(clipInfo.SidecarImageSequenceDirectory, "*.png")
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (sequenceFrames.Count > 0)
+                {
+                    var seconds = clipInfo.FrameRate is > 0
+                        ? 1.0 / clipInfo.FrameRate.Value
+                        : (double?)null;
+                    foreach (var framePath in sequenceFrames)
                     {
                         frames.Add(new PreviewRowViewModel(
                             best.CutId,
@@ -377,53 +715,19 @@ public partial class MainWindowViewModel
                             Path.GetFileName(framePath),
                             best.Target,
                             best.Status,
-                            "CLIP 内部动画帧",
+                            "CLIP 导出序列帧",
                             best.Episode,
                             best.Scene,
                             best.AssetTypeLabel,
                             playbackSeconds: seconds));
                     }
 
-                    continue;
-                }
-
-                var clipInfo = _clipPreviewService.TryRead(best.FullPath);
-                if (!string.IsNullOrWhiteSpace(clipInfo?.SidecarImageSequenceDirectory)
-                    && Directory.Exists(clipInfo.SidecarImageSequenceDirectory))
-                {
-                    var sequenceFrames = Directory
-                        .EnumerateFiles(clipInfo.SidecarImageSequenceDirectory, "*.png")
-                        .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                    if (sequenceFrames.Count > 0)
-                    {
-                        var seconds = clipInfo.FrameRate is > 0
-                            ? 1.0 / clipInfo.FrameRate.Value
-                            : (double?)null;
-                        foreach (var framePath in sequenceFrames)
-                        {
-                            frames.Add(new PreviewRowViewModel(
-                                best.CutId,
-                                best.ParsedCut,
-                                framePath,
-                                Path.GetFileName(framePath),
-                                best.Target,
-                                best.Status,
-                                "CLIP 导出序列帧",
-                                best.Episode,
-                                best.Scene,
-                                best.AssetTypeLabel,
-                                playbackSeconds: seconds));
-                        }
-
-                        continue;
-                    }
+                    return frames;
                 }
             }
-
-            frames.Add(best);
         }
 
+        frames.Add(best);
         return frames;
     }
 }
