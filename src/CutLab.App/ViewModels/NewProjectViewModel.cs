@@ -59,7 +59,11 @@ public partial class NewProjectViewModel : ViewModelBase
 
     partial void OnSelectedTemplateChanged(ProjectTemplateSummary? value) => ApplySelectedTemplate();
 
-    partial void OnNameChanged(string value) => RefreshProjectFolderPreview();
+    partial void OnNameChanged(string value)
+    {
+        RefreshProjectFolderPreview();
+        RefreshNameError();
+    }
 
     partial void OnParentFolderPathChanged(string value) => RefreshProjectFolderPreview();
 
@@ -128,14 +132,44 @@ public partial class NewProjectViewModel : ViewModelBase
 
     private void RefreshProjectFolderPreview()
     {
-        if (string.IsNullOrWhiteSpace(ParentFolderPath) || string.IsNullOrWhiteSpace(Name))
+        if (string.IsNullOrWhiteSpace(ParentFolderPath)
+            || !ProjectFolderLayout.TryGetFolderName(Name, out var folderName, out _))
         {
             ProjectFolderPreview = string.Empty;
             return;
         }
 
-        ProjectFolderPreview = Path.Combine(ParentFolderPath.Trim(), Name.Trim());
+        ProjectFolderPreview = Path.Combine(ParentFolderPath.Trim(), folderName);
     }
+
+    private void RefreshNameError()
+    {
+        if (string.IsNullOrWhiteSpace(Name))
+        {
+            if (IsNameError(ErrorMessage))
+            {
+                ErrorMessage = string.Empty;
+            }
+
+            return;
+        }
+
+        if (!ProjectFolderLayout.TryGetFolderName(Name, out _, out var nameError))
+        {
+            ErrorMessage = nameError;
+            return;
+        }
+
+        if (IsNameError(ErrorMessage))
+        {
+            ErrorMessage = string.Empty;
+        }
+    }
+
+    private static bool IsNameError(string message) =>
+        message is "项目名称不能为空。"
+            or "项目名称不能作为文件夹名。"
+            or "项目名称包含不能用于文件夹的字符。";
 
     private static string TypeSuffixesTextFromTemplate(ProjectTemplateDefinition template) =>
         TypeSuffixesParser.Format(template.TypeSuffixes);

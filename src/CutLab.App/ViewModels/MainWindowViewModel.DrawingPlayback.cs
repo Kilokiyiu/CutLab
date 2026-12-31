@@ -20,6 +20,9 @@ public partial class MainWindowViewModel
     private int _sequencePrepareVersion;
     private int _previewPlayVersion;
     private bool _isPreparingSequence;
+    private bool _isPreviewPlaying;
+    private string? _previewLoosePath;
+    private string _previewLooseCaption = string.Empty;
     private double _previewPlaySeconds = 1.0 / 24.0;
     private (string ProjectId, string CutKey, string SourcePath)? _activeDrawing;
     private long _drawingSelectionVersion;
@@ -51,6 +54,10 @@ public partial class MainWindowViewModel
 
     public bool HasPreviewImage => PreviewImage is not null;
 
+    public bool IsPreviewPlaying => _isPreviewPlaying;
+
+    public string PreviewPlaybackButtonText => _isPreviewPlaying ? "停止" : "▶ 播放";
+
     partial void OnIsDrawModeEnabledChanged(bool value)
     {
         if (value)
@@ -73,6 +80,7 @@ public partial class MainWindowViewModel
         ToggleSequencePlaybackCommand.NotifyCanExecuteChanged();
         PreviousSequenceFrameCommand.NotifyCanExecuteChanged();
         NextSequenceFrameCommand.NotifyCanExecuteChanged();
+        TogglePreviewPlaybackCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand(CanExecute = nameof(CanToggleDrawMode))]
@@ -125,6 +133,28 @@ public partial class MainWindowViewModel
         await StartSequencePlaybackInternalAsync();
     }
 
+    [RelayCommand(CanExecute = nameof(CanTogglePreviewPlayback))]
+    private async Task TogglePreviewPlaybackAsync()
+    {
+        if (_isPreviewPlaying)
+        {
+            await StopPreviewPlaybackAndRestoreStillAsync();
+            StatusMessage = "已停止当前预览播放。";
+            return;
+        }
+
+        if (IsPreviewingScannedFile && !string.IsNullOrWhiteSpace(_previewLoosePath))
+        {
+            await PlayPreviewPathAsync(_previewLoosePath, _previewLooseCaption, sourceRow: null);
+            return;
+        }
+
+        if (SelectedPreviewRow is { } row)
+        {
+            PlaySelectedCardPreview(row);
+        }
+    }
+
     public void PlaySelectedCardPreview(PreviewRowViewModel row)
     {
         if (string.IsNullOrWhiteSpace(row.FullPath) || row.IsPlaceholder)
@@ -146,8 +176,17 @@ public partial class MainWindowViewModel
 
     public async Task PreviewLooseFileAsync(ScannedFileViewModel file)
     {
+        if (IsSequencePlaying || _isPreparingSequence)
+        {
+            StopSequencePlaybackInternal();
+        }
+
+        StopPreviewPlaybackInternal();
         IsPreviewingScannedFile = true;
-        await PlayPreviewPathAsync(file.FullPath, $"{file.FileName} · {file.DetailText}", sourceRow: null);
+        _previewLoosePath = file.FullPath;
+        _previewLooseCaption = $"{file.FileName} · {file.DetailText}";
+        TogglePreviewPlaybackCommand.NotifyCanExecuteChanged();
+        await ShowPreviewStillAsync(file.FullPath, _previewLooseCaption, sourceRow: null);
     }
 
     public void StopPreviewPlaybackInternal()
@@ -161,6 +200,80 @@ public partial class MainWindowViewModel
 
         _previewPlayFrames = [];
         _previewPlayIndex = 0;
+        SetPreviewPlaying(false);
+    }
+
+    private async Task StopPreviewPlaybackAndRestoreStillAsync()
+    {
+        StopPreviewPlaybackInternal();
+        if (IsPreviewingScannedFile && !string.IsNullOrWhiteSpace(_previewLoosePath))
+        {
+            await ShowPreviewStillAsync(_previewLoosePath, _previewLooseCaption, sourceRow: null);
+            return;
+        }
+
+        if (SelectedPreviewRow is { } row && !string.IsNullOrWhiteSpace(row.FullPath) && File.Exists(row.FullPath))
+        {
+            await LoadPreviewImageAsync(row, ++_previewLoadVersion);
+        }
+    }
+
+    private bool CanTogglePreviewPlayback()
+    {
+        if (IsBusy || IsSequencePlaying || _isPreparingSequence)
+        {
+            return _isPreviewPlaying;
+        }
+
+        if (_isPreviewPlaying)
+        {
+            return true;
+        }
+
+        if (IsPreviewingScannedFile && !string.IsNullOrWhiteSpace(_previewLoosePath) && File.Exists(_previewLoosePath))
+        {
+            return true;
+        }
+
+        return SelectedPreviewRow is { IsPlaceholder: false } row
+               && !string.IsNullOrWhiteSpace(row.FullPath)
+               && File.Exists(row.FullPath);
+    }
+
+    private void SetPreviewPlaying(bool value)
+    {
+        if (_isPreviewPlaying == value)
+        {
+            return;
+        }
+
+        _isPreviewPlaying = value;
+        OnPropertyChanged(nameof(IsPreviewPlaying));
+        OnPropertyChanged(nameof(PreviewPlaybackButtonText));
+        TogglePreviewPlaybackCommand.NotifyCanExecuteChanged();
+    }
+
+    private async Task ShowPreviewStillAsync(string path, string caption, PreviewRowViewModel? sourceRow)
+    {
+        var version = ++_previewLoadVersion;
+        PreviewCaption = caption;
+
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            SetPreviewBitmap(null);
+            PreviewCaption = $"{caption}（文件不存在）";
+            return;
+        }
+
+        var row = sourceRow ?? new PreviewRowViewModel(
+            Path.GetFileName(path),
+            null,
+            path,
+            Path.GetFileName(path),
+            Path.GetFileName(path),
+            "Preview",
+            caption);
+        await LoadPreviewImageAsync(row, version);
     }
 
     private async Task PlayPreviewPathAsync(string path, string caption, PreviewRowViewModel? sourceRow)
@@ -172,12 +285,12 @@ public partial class MainWindowViewModel
 
         StopPreviewPlaybackInternal();
         var version = _previewPlayVersion;
+        _previewLoadVersion++;
         PreviewCaption = caption;
 
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
-            PreviewImage?.Dispose();
-            PreviewImage = null;
+            SetPreviewBitmap(null);
             PreviewCaption = $"{caption}（文件不存在）";
             return;
         }
@@ -217,11 +330,12 @@ public partial class MainWindowViewModel
                 {
                     StartPreviewPlayback(frames);
                     PreviewCaption = $"{caption} · 正在播放";
-                    StatusMessage = $"正在预览「{Path.GetFileName(path)}」。";
+                    StatusMessage = $"正在播放「{Path.GetFileName(path)}」。";
                     return;
                 }
 
                 PreviewCaption = $"{caption} · CLIP 预览";
+                StatusMessage = "当前是静帧，没有可播放的动画。";
                 return;
             }
 
@@ -229,6 +343,7 @@ public partial class MainWindowViewModel
             {
                 ReplacePreviewImage(path);
                 PreviewCaption = caption;
+                StatusMessage = "当前是静帧，没有可播放的动画。";
                 return;
             }
 
@@ -254,6 +369,7 @@ public partial class MainWindowViewModel
         _previewPlayIndex = 0;
         _previewPlaySeconds = frames[0].PlaybackSeconds ?? (1.0 / 24.0);
         ReplacePreviewImage(_previewPlayFrames[0]);
+        SetPreviewPlaying(true);
         _previewPlayTimer ??= new DispatcherTimer();
         _previewPlayTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_previewPlaySeconds, 1.0 / 120.0, 30.0));
         _previewPlayTimer.Tick -= OnPreviewPlayTick;
@@ -273,11 +389,13 @@ public partial class MainWindowViewModel
         ReplacePreviewImage(_previewPlayFrames[_previewPlayIndex]);
     }
 
-    private void ReplacePreviewImage(string path)
+    private void ReplacePreviewImage(string path) => SetPreviewBitmap(new Bitmap(path));
+
+    private void SetPreviewBitmap(Bitmap? bitmap)
     {
         var previous = PreviewImage;
-        PreviewImage = new Bitmap(path);
-        if (!ReferenceEquals(previous, PreviewImage))
+        PreviewImage = bitmap;
+        if (!ReferenceEquals(previous, bitmap))
         {
             previous?.Dispose();
         }

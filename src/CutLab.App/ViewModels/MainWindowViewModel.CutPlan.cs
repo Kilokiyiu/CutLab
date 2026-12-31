@@ -559,6 +559,17 @@ public partial class MainWindowViewModel
         }
     }
 
+    private void ClearCutPlanViewState()
+    {
+        _currentCutPlan = null;
+        _usingCutPlan = false;
+        UnmountedFiles.Clear();
+        SelectedCardMounts.Clear();
+        RefreshScannedFiles();
+        OnPropertyChanged(nameof(UsesCutPlanWorkflow));
+        OnPropertyChanged(nameof(UsesLegacyArchiveButtons));
+    }
+
     private void RefreshScannedFiles()
     {
         var expandedFolders = CaptureExpandedScanFolders();

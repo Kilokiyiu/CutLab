@@ -21,11 +21,20 @@ public partial class NewProjectWindow : Window
 
     private async void BrowseButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        var dialogService = Program.Services.GetRequiredService<IFileDialogService>();
-        var folder = await dialogService.PickFolderAsync("选择项目存放位置");
-        if (!string.IsNullOrWhiteSpace(folder))
+        try
         {
-            ViewModel.ParentFolderPath = folder;
+            var dialogService = Program.Services.GetRequiredService<IFileDialogService>();
+            var folder = await dialogService.PickFolderAsync("选择项目存放位置");
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                ViewModel.ParentFolderPath = folder;
+                ViewModel.ErrorMessage = string.Empty;
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            ViewModel.ErrorMessage = "无法使用所选文件夹。请改选一个已经存在的文件夹。";
         }
     }
 

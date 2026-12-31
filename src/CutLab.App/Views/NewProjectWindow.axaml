@@ -9,7 +9,7 @@
         WindowStartupLocation="CenterOwner"
         CanResize="False">
 
-    <Grid RowDefinitions="*,Auto" Margin="24">
+    <Grid RowDefinitions="*,Auto,Auto" Margin="24">
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="12">
                 <TextBlock Text="新建项目" FontSize="22" FontWeight="Bold"/>
@@ -47,7 +47,14 @@
 
                 <StackPanel Spacing="4">
                     <TextBlock Text="项目存放位置"/>
-                    <TextBox Text="{Binding ParentFolderPath}" IsReadOnly="True"/>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding ParentFolderPath}"
+                                 IsReadOnly="True"/>
+                        <Button Grid.Column="1"
+                                Content="浏览文件夹..."
+                                Click="BrowseButton_OnClick"/>
+                    </Grid>
                     <TextBlock Opacity="0.6" FontSize="12" Text="软件会在这里新建项目文件夹"/>
                 </StackPanel>
 
@@ -88,13 +95,17 @@
                              TextWrapping="Wrap"/>
                 </StackPanel>
 
-                <TextBlock Text="{Binding ErrorMessage}" Foreground="IndianRed" TextWrapping="Wrap"/>
             </StackPanel>
         </ScrollViewer>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+        <TextBlock Grid.Row="1"
+                   Margin="0,12,0,0"
+                   Text="{Binding ErrorMessage}"
+                   Foreground="IndianRed"
+                   TextWrapping="Wrap"/>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,0,0">
             <Button Content="取消" IsCancel="True" Click="CancelButton_OnClick"/>
-            <Button Content="浏览文件夹..." Click="BrowseButton_OnClick"/>
             <Button Content="创建" IsDefault="True" Click="CreateButton_OnClick"/>
         </StackPanel>
     </Grid>

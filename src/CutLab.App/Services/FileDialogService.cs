@@ -19,13 +19,31 @@ public sealed class FileDialogService : IFileDialogService
             return null;
         }
 
-        var folders = await _owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        try
         {
-            Title = string.IsNullOrWhiteSpace(title) ? "选择待扫描文件夹" : title,
-            AllowMultiple = false
-        });
+            var folders = await _owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "选择待扫描文件夹" : title,
+                AllowMultiple = false
+            });
 
-        return folders.Count > 0 ? folders[0].Path.LocalPath : null;
+            if (folders.Count == 0)
+            {
+                return null;
+            }
+
+            var path = folders[0].TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            {
+                throw new InvalidOperationException("所选文件夹不存在，或不能作为本地文件夹使用。");
+            }
+
+            return path;
+        }
+        catch (ArgumentException)
+        {
+            throw new InvalidOperationException("所选文件夹不存在，或不能作为本地文件夹使用。");
+        }
     }
 
     public async Task<IReadOnlyList<string>> PickFilesAsync(string title, IReadOnlyList<string> patterns)

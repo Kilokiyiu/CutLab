@@ -29,8 +29,6 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ShotList.AddHandler(InputElement.PointerPressedEvent, OnShotListPointerPressed, RoutingStrategies.Tunnel);
-        ShotList.AddHandler(InputElement.PointerReleasedEvent, OnShotListPointerReleased, RoutingStrategies.Tunnel);
-        ShotList.SelectionChanged += OnShotListSelectionChanged;
         ShotList.AddHandler(DragDrop.DragOverEvent, OnShotListDragOver);
         ShotList.AddHandler(DragDrop.DropEvent, OnShotListDrop);
         ScannedFileList.AddHandler(InputElement.PointerPressedEvent, OnScannedFileListPointerPressed, RoutingStrategies.Tunnel);
@@ -166,33 +164,6 @@ public partial class MainWindow : Window
         await DragDrop.DoDragDropAsync(e, dragData, DragDropEffects.Move);
 
         ResetDragState(viewModel);
-    }
-
-    private void OnShotListPointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel viewModel || viewModel.IsBusy)
-        {
-            return;
-        }
-
-        var row = FindListBoxItem(e.Source as Visual);
-        if (row?.DataContext is PreviewRowViewModel preview)
-        {
-            Dispatcher.UIThread.Post(() => viewModel.PlaySelectedCardPreview(preview));
-        }
-    }
-
-    private void OnShotListSelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (DataContext is not MainWindowViewModel viewModel
-            || viewModel.IsBusy
-            || viewModel.IsSequencePlaying
-            || ShotList.SelectedItem is not PreviewRowViewModel preview)
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(() => viewModel.PlaySelectedCardPreview(preview));
     }
 
     private void OnScannedFileListPointerPressed(object? sender, PointerPressedEventArgs e)

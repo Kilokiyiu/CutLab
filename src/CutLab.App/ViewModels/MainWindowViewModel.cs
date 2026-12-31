@@ -716,7 +716,17 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanManageFolderAssets))]
     private async Task ImportProjectFolderAsync()
     {
-        var folder = await _fileDialogService.PickFolderAsync("选择要导入的文件夹");
+        string? folder;
+        try
+        {
+            folder = await _fileDialogService.PickFolderAsync("选择要导入的文件夹");
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"无法使用所选文件夹：{ex.Message}";
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(folder))
         {
             return;
@@ -744,10 +754,17 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanPickFolder))]
     private async Task PickFolderAsync()
     {
-        var folder = await _fileDialogService.PickFolderAsync();
-        if (!string.IsNullOrWhiteSpace(folder))
+        try
         {
-            SourcePath = folder;
+            var folder = await _fileDialogService.PickFolderAsync();
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                SourcePath = folder;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"无法使用所选文件夹：{ex.Message}";
         }
     }
 
@@ -1706,6 +1723,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task RescanAsync()
     {
         StopSequencePlaybackInternal();
+        StopPreviewPlaybackInternal();
 
         if (_currentProjectId is null || _currentSessionId is null || _sessionSourcePath is null)
         {
@@ -1798,6 +1816,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ClearEditUndoStacks();
         PreviewItems.Clear();
         CutGallery.Clear();
+        ClearCutPlanViewState();
         MissingCutsSummary = string.Empty;
         FrameSequenceSummary = string.Empty;
     }
@@ -2432,6 +2451,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ToggleSequencePlaybackCommand.NotifyCanExecuteChanged();
         PreviousSequenceFrameCommand.NotifyCanExecuteChanged();
         NextSequenceFrameCommand.NotifyCanExecuteChanged();
+        TogglePreviewPlaybackCommand.NotifyCanExecuteChanged();
         AddCutCommand.NotifyCanExecuteChanged();
         RemoveSelectedCutCommand.NotifyCanExecuteChanged();
         UnmountSelectedCommand.NotifyCanExecuteChanged();
@@ -2458,6 +2478,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RefreshLinkHighlights();
         StopPreviewPlaybackInternal();
         IsPreviewingScannedFile = false;
+        TogglePreviewPlaybackCommand.NotifyCanExecuteChanged();
 
         if (!_suppressPreviewSelectionEvents && IsSequencePlaying)
         {
@@ -2468,12 +2489,10 @@ public partial class MainWindowViewModel : ViewModelBase
             _ = LoadDrawingForCurrentCutAsync(value);
         }
 
-        PreviewImage?.Dispose();
-        PreviewImage = null;
-
         if (value is null)
         {
             _previewLoadVersion++;
+            SetPreviewBitmap(null);
             PreviewCaption = "选择左侧列表中的文件以预览。";
             OnPropertyChanged(nameof(HasPreviewImage));
             return;
@@ -2491,6 +2510,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (!File.Exists(value.FullPath))
         {
             _previewLoadVersion++;
+            SetPreviewBitmap(null);
             PreviewCaption = $"{PreviewCaption}（文件不存在）";
             OnPropertyChanged(nameof(HasPreviewImage));
             return;
@@ -2515,16 +2535,17 @@ public partial class MainWindowViewModel : ViewModelBase
                 var previewPath = clipInfo?.PreviewImagePath;
                 if (string.IsNullOrWhiteSpace(previewPath) || !File.Exists(previewPath))
                 {
+                    SetPreviewBitmap(null);
                     PreviewCaption = $"{value.CutId} · {value.Source}（CLIP 无可提取预览）";
                     OnPropertyChanged(nameof(HasPreviewImage));
                     return;
                 }
 
-                PreviewImage = new Bitmap(previewPath);
+                SetPreviewBitmap(new Bitmap(previewPath));
                 var duration = clipInfo?.DurationLabel ?? "未知";
                 var notes = clipInfo?.Notes ?? "已提取画布预览。";
                 var playHint = clipInfo?.HasInternalAnimation == true
-                    ? $"可直接播放 CLIP 内部动画（约 {clipInfo.InternalAnimationFrameCount} 帧）。点“序列播放”按时间轴帧率播放。"
+                    ? $"可直接播放 CLIP 内部动画（约 {clipInfo.InternalAnimationFrameCount} 帧）。点右侧“播放”只播当前卡，点顶部“序列播放”按镜头顺序播放。"
                     : clipInfo?.HasPlayableSidecar == true
                         ? "发现旁边的导出序列/视频，序列播放将使用它们。"
                         : "未检出可解码的セル动画；可从 CSP 导出序列帧或视频作为后备。";
@@ -2533,10 +2554,11 @@ public partial class MainWindowViewModel : ViewModelBase
             }
             else if (value.IsImage)
             {
-                PreviewImage = new Bitmap(value.FullPath);
+                SetPreviewBitmap(new Bitmap(value.FullPath));
             }
             else
             {
+                SetPreviewBitmap(null);
                 PreviewCaption = $"{PreviewCaption}（非图片文件）";
                 OnPropertyChanged(nameof(HasPreviewImage));
                 return;
@@ -2546,6 +2568,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (version == _previewLoadVersion)
             {
+                SetPreviewBitmap(null);
                 PreviewCaption = $"{PreviewCaption}（无法加载预览）";
             }
         }
