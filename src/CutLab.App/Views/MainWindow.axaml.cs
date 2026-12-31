@@ -694,20 +694,35 @@ public partial class MainWindow : Window
     private void HighlightMountDropTarget(PreviewRowViewModel? cardRow)
     {
         ClearDropHighlights();
-        if (cardRow?.ReorderCut is not int cut)
+        if (cardRow is null)
         {
             return;
         }
 
-        _highlightedCut = cut;
+        _highlightedCut = cardRow.ReorderCut ?? 0;
         foreach (var item in GetVisibleListBoxItems())
         {
-            if (item.DataContext is PreviewRowViewModel row && row.ReorderCut is int rowCut && rowCut == cut)
+            if (item.DataContext is PreviewRowViewModel row && IsSameCardRow(row, cardRow))
             {
                 item.Classes.Add("reorder-drop-target");
                 row.SetDropTarget(true);
             }
         }
+    }
+
+    private static bool IsSameCardRow(PreviewRowViewModel left, PreviewRowViewModel right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left.CardId != Guid.Empty && left.CardId == right.CardId)
+        {
+            return true;
+        }
+
+        return left.ParsedCut is not null && left.ParsedCut == right.ParsedCut;
     }
 
     private static bool TryGetMountedFilePath(DragEventArgs e, out string filePath)

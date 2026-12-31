@@ -392,9 +392,10 @@ public partial class MainWindowViewModel
         RebuildHierarchyTree();
         RebuildVisiblePreviewItems();
         RebuildCutGallery();
-        SelectedPreviewRow = FindPreviewRowToRestore()
-            ?? VisiblePreviewItems.FirstOrDefault()
-            ?? PreviewItems.FirstOrDefault();
+        var restored = FindPreviewRowToRestore();
+        SelectedPreviewRow = restored is not null && VisiblePreviewItems.Contains(restored)
+            ? restored
+            : VisiblePreviewItems.FirstOrDefault();
         StatusMessage = $"已恢复镜头卡：{plan.Cards.Count} 张，未挂载文件 {plan.UnmountedFiles.Count} 个。";
         RefreshSelectedCardMounts();
         RefreshLinkHighlights();
@@ -1447,7 +1448,11 @@ public partial class MainWindowViewModel
 
         await PersistCutPlanKeepingPlanAsync();
         ShowCutPlan(_currentCutPlan);
-        SelectedPreviewRow = PreviewItems.FirstOrDefault(row => row.CardId == inserted.Value.Id) ?? SelectedPreviewRow;
+        SelectHierarchyFor(episode, scene, unrecognized: false);
+        RebuildVisiblePreviewItems();
+        NotifyShotListScopeChanged();
+        SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault(row => row.CardId == inserted.Value.Id)
+                             ?? VisiblePreviewItems.FirstOrDefault();
         StatusMessage = $"{sceneLabel}已插入 {inserted.Value.CutNumber}。磁盘文件没有改名。";
     }
 

@@ -47,11 +47,11 @@ public partial class HierarchyNodeViewModel : ObservableObject
     {
         return Kind switch
         {
-            HierarchyNodeKind.Root => true,
+            HierarchyNodeKind.Root => false,
             HierarchyNodeKind.Unrecognized => isUnrecognized,
-            HierarchyNodeKind.Episode => !isUnrecognized && Episode == episode,
+            HierarchyNodeKind.Episode => false,
             HierarchyNodeKind.Scene => !isUnrecognized && Episode == episode && Scene == scene,
-            _ => true
+            _ => false
         };
     }
 }

@@ -62,15 +62,35 @@ public partial class MainWindowViewModel
             return;
         }
 
+        if (value is not null
+            && value.Kind != HierarchyNodeKind.Scene
+            && value.Kind != HierarchyNodeKind.Unrecognized)
+        {
+            var onlyScene = PreferSingleSceneNode(value);
+            if (!ReferenceEquals(onlyScene, value))
+            {
+                _suppressHierarchySelection = true;
+                try
+                {
+                    SelectedHierarchyNode = onlyScene;
+                }
+                finally
+                {
+                    _suppressHierarchySelection = false;
+                }
+            }
+        }
+
         RebuildVisiblePreviewItems();
+        KeepSelectedPreviewRowVisible();
+        NotifyShotListScopeChanged();
     }
 
     private void InitializeCatalogUi()
     {
         PreviewItems.CollectionChanged -= OnPreviewItemsCollectionChanged;
         PreviewItems.CollectionChanged += OnPreviewItemsCollectionChanged;
-        VisiblePreviewItems.CollectionChanged += (_, _) =>
-            OnPropertyChanged(nameof(ShotListTitle));
+        VisiblePreviewItems.CollectionChanged += (_, _) => NotifyShotListScopeChanged();
     }
 
     private void OnPreviewItemsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -82,6 +102,7 @@ public partial class MainWindowViewModel
 
         RebuildHierarchyTree();
         RebuildVisiblePreviewItems();
+        KeepSelectedPreviewRowVisible();
     }
 
     private void LoadCatalogForCurrentProject()
@@ -121,7 +142,7 @@ public partial class MainWindowViewModel
 
         RebuildHierarchyTree();
         RebuildVisiblePreviewItems();
-        SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault() ?? PreviewItems.FirstOrDefault();
+        KeepSelectedPreviewRowVisible();
         StatusMessage = $"已恢复卡目录：{PreviewItems.Count} 张（来自上次管理/扫描）";
         UpdateEditUndoState();
     }
@@ -547,7 +568,11 @@ public partial class MainWindowViewModel
         {
             PersistCurrentCatalog();
             ShowCutPlan(_currentCutPlan);
-            SelectedPreviewRow = PreviewItems.FirstOrDefault(item => item.ParsedCut == cutNumber) ?? SelectedPreviewRow;
+            SelectHierarchyFor(episode, scene, unrecognized: false);
+            RebuildVisiblePreviewItems();
+            NotifyShotListScopeChanged();
+            SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault(item => item.ParsedCut == cutNumber)
+                                 ?? VisiblePreviewItems.FirstOrDefault();
             StatusMessage = $"已新建卡 {cutNumber}。可在右侧补充说明或挂载素材。";
             return;
         }
@@ -723,12 +748,60 @@ private void RebuildHierarchyTree()
         _suppressHierarchySelection = true;
         try
         {
-            SelectedHierarchyNode = FindHierarchyNode(previousKind, previousEpisode, previousScene) ?? root;
+            var restored = FindHierarchyNode(previousKind, previousEpisode, previousScene) ?? root;
+            SelectedHierarchyNode = PreferSingleSceneNode(restored);
         }
         finally
         {
             _suppressHierarchySelection = false;
         }
+    }
+
+    private HierarchyNodeViewModel PreferSingleSceneNode(HierarchyNodeViewModel restored)
+    {
+        if (restored.Kind == HierarchyNodeKind.Unrecognized)
+        {
+            return restored;
+        }
+
+        var scenes = EnumerateSceneNodes().Take(2).ToList();
+        return scenes.Count == 1 ? scenes[0] : restored;
+    }
+
+    private IEnumerable<HierarchyNodeViewModel> EnumerateSceneNodes()
+    {
+        foreach (var root in HierarchyRoots)
+        {
+            foreach (var episodeNode in root.Children)
+            {
+                foreach (var sceneNode in episodeNode.Children)
+                {
+                    if (sceneNode.Kind == HierarchyNodeKind.Scene)
+                    {
+                        yield return sceneNode;
+                    }
+                }
+            }
+        }
+    }
+
+    private int CountHierarchyScenes() => EnumerateSceneNodes().Count();
+
+    private void NotifyShotListScopeChanged()
+    {
+        OnPropertyChanged(nameof(ShotListTitle));
+        OnPropertyChanged(nameof(ShowShotListSceneHint));
+        OnPropertyChanged(nameof(ShotListSceneHint));
+    }
+
+    private void KeepSelectedPreviewRowVisible()
+    {
+        if (SelectedPreviewRow is not null && VisiblePreviewItems.Contains(SelectedPreviewRow))
+        {
+            return;
+        }
+
+        SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault();
     }
 
     private HierarchyNodeViewModel? FindHierarchyNode(
@@ -805,16 +878,24 @@ private void RebuildHierarchyTree()
     {
         var filter = SelectedHierarchyNode;
         VisiblePreviewItems.Clear();
+        if (filter is null)
+        {
+            NotifyShotListScopeChanged();
+            return;
+        }
+
         foreach (var row in PreviewItems)
         {
             var unrecognized = row.Status == "Unrecognized"
                                || row.Episode is null
                                || row.Scene is null;
-            if (filter is null || filter.MatchesCut(row.Episode, row.Scene, unrecognized))
+            if (filter.MatchesCut(row.Episode, row.Scene, unrecognized))
             {
                 VisiblePreviewItems.Add(row);
             }
         }
+
+        NotifyShotListScopeChanged();
     }
 
     private void ReplacePreviewRow(PreviewRowViewModel oldRow, PreviewRowViewModel newRow)

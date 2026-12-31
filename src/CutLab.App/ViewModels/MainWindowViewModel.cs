@@ -346,10 +346,21 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public bool HasMissingCutItems => MissingCutItems.Count > 0;
 
+    public bool ShowShotListSceneHint =>
+        PreviewItems.Count > 0
+        && VisiblePreviewItems.Count == 0
+        && SelectedHierarchyNode?.Kind != HierarchyNodeKind.Unrecognized;
+
+    public string ShotListSceneHint => CountHierarchyScenes() > 1
+        ? "请先在左侧选择一场，再查看和挂载这一场的镜头卡。"
+        : "请先在左侧选择一场，再查看和挂载镜头卡。";
+
     public string ShotListTitle =>
-        VisiblePreviewItems.Count == 0 && PreviewItems.Count == 0
+        PreviewItems.Count == 0
             ? "镜头清单"
-            : $"镜头清单（显示 {VisiblePreviewItems.Count} / 共 {PreviewItems.Count}）· 左侧选集合场管理";
+            : VisiblePreviewItems.Count == 0
+                ? "镜头清单 · 请先在左侧选择一场"
+                : $"镜头清单（显示 {VisiblePreviewItems.Count} / 共 {PreviewItems.Count}）";
 
     public async Task ReorderCutAsync(int movedCut, int targetIndexInOriginal)
     {
@@ -2018,7 +2029,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RebuildHierarchyTree();
         RebuildVisiblePreviewItems();
         RebuildCutGallery();
-        SelectedPreviewRow = VisiblePreviewItems.FirstOrDefault() ?? PreviewItems.FirstOrDefault();
+        KeepSelectedPreviewRowVisible();
         OnPropertyChanged(nameof(HasMissingCutItems));
         UpdateEditUndoState();
     }
