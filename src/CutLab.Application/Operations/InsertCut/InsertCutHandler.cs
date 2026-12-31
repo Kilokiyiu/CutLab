@@ -143,15 +143,17 @@ public sealed partial class InsertCutHandler
         var batch = OperationBatch.Create(command.ProjectId, BatchOperationType.Rename);
         AddStagedRenameEntries(batch, readyItems);
 
-        await _fileSystemGateway.ApplyOperationsAsync(batch, progress, cancellationToken);
-
-        var completeResult = batch.Complete();
-        if (completeResult.IsFailure)
+        var commitResult = await OperationBatchCommit.SavePlanApplyAndCompleteAsync(
+            batch,
+            _batchRepository,
+            _fileSystemGateway,
+            progress,
+            cancellationToken);
+        if (commitResult.IsFailure)
         {
-            return Result.Failure<InsertCutResult>(completeResult.Error ?? "插卡重命名未完成。");
+            return Result.Failure<InsertCutResult>(commitResult.Error ?? "插卡重命名未完成。");
         }
 
-        await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
         var renamedCount = readyItems.Count; // Complete() already guarantees all staged ops succeeded (incl. two-phase temps).

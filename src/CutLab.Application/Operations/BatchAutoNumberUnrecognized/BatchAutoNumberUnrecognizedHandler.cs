@@ -140,16 +140,18 @@ public sealed partial class BatchAutoNumberUnrecognizedHandler
             batch.AddEntry(OperationKind.Rename, item.SourcePath, item.TargetPath);
         }
 
-        await _fileSystemGateway.ApplyOperationsAsync(batch, progress, cancellationToken);
-
-        var completeResult = batch.Complete();
-        if (completeResult.IsFailure)
+        var commitResult = await OperationBatchCommit.SavePlanApplyAndCompleteAsync(
+            batch,
+            _batchRepository,
+            _fileSystemGateway,
+            progress,
+            cancellationToken);
+        if (commitResult.IsFailure)
         {
             return Result.Failure<BatchAutoNumberUnrecognizedResult>(
-                completeResult.Error ?? "自动编号重命名未完成。");
+                commitResult.Error ?? "自动编号重命名未完成。");
         }
 
-        await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
         var renamedCount = batch.GetSuccessfulEntries().Count;

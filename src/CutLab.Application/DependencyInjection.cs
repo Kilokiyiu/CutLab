@@ -6,6 +6,7 @@ using CutLab.Application.Operations.ReorderCuts;
 using CutLab.Application.Operations.ExecuteArchive;
 using CutLab.Application.Operations.ExecuteRename;
 using CutLab.Application.Operations.UndoLastOperation;
+using CutLab.Application.Operations.IncompleteBatch;
 using CutLab.Application.Operations.ListOperationHistory;
 using CutLab.Application.Projects.CreateProject;
 using CutLab.Application.Projects.ProjectFolder;
@@ -59,6 +60,8 @@ public static class DependencyInjection
         services.AddScoped<ReorderCutsHandler>();
         services.AddScoped<ExecuteArchiveHandler>();
         services.AddScoped<UndoLastOperationHandler>();
+        services.AddScoped<InspectIncompleteBatchesHandler>();
+        services.AddScoped<RecoverIncompleteBatchHandler>();
         services.AddScoped<ListOperationHistoryHandler>();
         services.AddScoped<GetMissingCutsFromSessionHandler>();
         services.AddScoped<GetMissingCutsFromCutPlanHandler>();

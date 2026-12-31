@@ -19,13 +19,17 @@ public sealed class FileOperationEntry : Entity<Guid>
         OperationKind kind,
         FilePath sourcePath,
         FilePath targetPath,
-        bool success)
+        bool success,
+        long? completedSize,
+        long? completedLastWriteTimeUtcTicks)
     {
         Id = id;
         Kind = kind;
         SourcePath = sourcePath;
         TargetPath = targetPath;
         Success = success;
+        CompletedSize = completedSize;
+        CompletedLastWriteTimeUtcTicks = completedLastWriteTimeUtcTicks;
     }
 
     public OperationKind Kind { get; }
@@ -36,17 +40,37 @@ public sealed class FileOperationEntry : Entity<Guid>
 
     public bool Success { get; private set; }
 
+    public long? CompletedSize { get; private set; }
+
+    public long? CompletedLastWriteTimeUtcTicks { get; private set; }
+
+    public bool HasCompletionStamp =>
+        CompletedSize is not null && CompletedLastWriteTimeUtcTicks is not null;
+
     public void MarkSuccess() => Success = true;
 
     public void MarkFailed() => Success = false;
+
+    public void RecordCompletion(long size, long lastWriteTimeUtcTicks)
+    {
+        CompletedSize = size;
+        CompletedLastWriteTimeUtcTicks = lastWriteTimeUtcTicks;
+    }
+
+    public bool MatchesCompletionStamp(long size, long lastWriteTimeUtcTicks) =>
+        HasCompletionStamp
+        && CompletedSize == size
+        && CompletedLastWriteTimeUtcTicks == lastWriteTimeUtcTicks;
 
     public static FileOperationEntry Restore(
         Guid id,
         OperationKind kind,
         FilePath sourcePath,
         FilePath targetPath,
-        bool success) =>
-        new(id, kind, sourcePath, targetPath, success);
+        bool success,
+        long? completedSize = null,
+        long? completedLastWriteTimeUtcTicks = null) =>
+        new(id, kind, sourcePath, targetPath, success, completedSize, completedLastWriteTimeUtcTicks);
 }
 
 public sealed class OperationBatch : AggregateRoot<Guid>
@@ -144,6 +168,17 @@ public sealed class OperationBatch : AggregateRoot<Guid>
         }
 
         Status = BatchStatus.Undone;
+        return Result.Success();
+    }
+
+    public Result CloseIncomplete()
+    {
+        if (Status != BatchStatus.Pending)
+        {
+            return Result.Failure("仅未完成批次可以结束。");
+        }
+
+        Status = BatchStatus.Interrupted;
         return Result.Success();
     }
 

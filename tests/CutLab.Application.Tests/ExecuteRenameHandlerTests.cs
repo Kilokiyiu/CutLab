@@ -65,7 +65,7 @@ public class ExecuteRenameHandlerTests
             Assert.False(File.Exists(sourceFile));
             Assert.True(File.Exists(Path.Combine(tempDir, "EP01_S01_C001_原画.png")));
 
-            var undoHandler = new UndoLastOperationHandler(batchRepository, fileSystemGateway, unitOfWork);
+            var undoHandler = new UndoLastOperationHandler(batchRepository, fileSystemGateway, unitOfWork, projectRepository);
             var undoResult = await undoHandler.HandleAsync(new UndoLastOperationCommand(projectId));
 
             Assert.True(undoResult.IsSuccess);

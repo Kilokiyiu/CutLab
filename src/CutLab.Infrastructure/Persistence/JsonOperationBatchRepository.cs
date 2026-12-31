@@ -61,14 +61,46 @@ internal sealed class JsonOperationBatchRepository : IOperationBatchRepository
         lock (_gate)
         {
             var batches = LoadList(GetPath(projectId))
-                .Where(item => item.AppliedAt is not null)
-                .OrderByDescending(item => item.AppliedAt)
+                .OrderByDescending(item => item.AppliedAt ?? DateTimeOffset.MinValue)
                 .Take(limit)
                 .Select(item => item.ToDomain())
                 .Where(item => item is not null)
                 .Cast<OperationBatch>()
                 .ToList();
             return Task.FromResult<IReadOnlyList<OperationBatch>>(batches);
+        }
+    }
+
+    public Task<IReadOnlyList<OperationBatch>> ListPendingAsync(
+        ProjectId projectId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            var batches = LoadList(GetPath(projectId))
+                .Where(item => item.Status == BatchStatus.Pending)
+                .Select(item => item.ToDomain())
+                .Where(item => item is not null)
+                .Cast<OperationBatch>()
+                .ToList();
+            return Task.FromResult<IReadOnlyList<OperationBatch>>(batches);
+        }
+    }
+
+    public Task<OperationBatch?> GetByIdAsync(
+        ProjectId projectId,
+        Guid batchId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            var batch = LoadList(GetPath(projectId))
+                .Where(item => item.Id == batchId)
+                .Select(item => item.ToDomain())
+                .FirstOrDefault(item => item is not null);
+            return Task.FromResult(batch);
         }
     }
 
@@ -87,9 +119,9 @@ internal sealed class JsonOperationBatchRepository : IOperationBatchRepository
             var json = File.ReadAllText(path);
             return JsonSerializer.Deserialize<List<OperationBatchDto>>(json, JsonOptions) ?? [];
         }
-        catch
+        catch (Exception ex)
         {
-            return [];
+            throw new InvalidDataException($"操作历史无法读取：{path}（{ex.Message}）", ex);
         }
     }
 
@@ -155,6 +187,8 @@ internal sealed class JsonOperationBatchRepository : IOperationBatchRepository
         public string SourcePath { get; set; } = string.Empty;
         public string TargetPath { get; set; } = string.Empty;
         public bool Success { get; set; }
+        public long? CompletedSize { get; set; }
+        public long? CompletedLastWriteTimeUtcTicks { get; set; }
 
         public static OperationEntryDto FromDomain(FileOperationEntry entry) =>
             new()
@@ -163,7 +197,9 @@ internal sealed class JsonOperationBatchRepository : IOperationBatchRepository
                 Kind = entry.Kind,
                 SourcePath = entry.SourcePath.Value,
                 TargetPath = entry.TargetPath.Value,
-                Success = entry.Success
+                Success = entry.Success,
+                CompletedSize = entry.CompletedSize,
+                CompletedLastWriteTimeUtcTicks = entry.CompletedLastWriteTimeUtcTicks
             };
 
         public FileOperationEntry ToDomain() =>
@@ -172,6 +208,8 @@ internal sealed class JsonOperationBatchRepository : IOperationBatchRepository
                 Kind,
                 new FilePath(SourcePath),
                 new FilePath(TargetPath),
-                Success);
+                Success,
+                CompletedSize,
+                CompletedLastWriteTimeUtcTicks);
     }
 }

@@ -434,7 +434,7 @@ public partial class MainWindowViewModel
                     && File.Exists(sourcePath)
                     && !string.Equals(sourcePath, SelectedPreviewRow.FullPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    await TryMountFileOntoCardAsync(card, sourcePath, SelectedPreviewRow.AssetTypeLabel);
+                    await TryMountFileOntoCardAsync(card, sourcePath);
                     card = FindCardForRow(SelectedPreviewRow) ?? card;
                 }
 
@@ -634,7 +634,7 @@ public partial class MainWindowViewModel
                 return;
             }
 
-            await TryMountFileOntoCardAsync(card, path, SelectedPreviewRow.AssetTypeLabel);
+            await TryMountFileOntoCardAsync(card, path);
             return;
         }
 

@@ -21,7 +21,7 @@ public sealed class CutMount : Entity<Guid>
     {
         Id = Guid.NewGuid();
         FilePath = filePath;
-        AssetTypeLabel = assetTypeLabel;
+        AssetTypeLabel = NormalizeAssetTypeLabel(assetTypeLabel);
         VersionTag = versionTag;
         Source = source;
         IsAdopted = isAdopted;
@@ -38,7 +38,7 @@ public sealed class CutMount : Entity<Guid>
     {
         Id = id;
         FilePath = filePath;
-        AssetTypeLabel = assetTypeLabel;
+        AssetTypeLabel = NormalizeAssetTypeLabel(assetTypeLabel);
         VersionTag = versionTag;
         Source = source;
         IsAdopted = isAdopted;
@@ -48,9 +48,9 @@ public sealed class CutMount : Entity<Guid>
     public FilePath FilePath { get; private set; }
 
     // 保存素材类型的原文（如「原画」），与项目类型表的对应在扫描时处理。
-    public string? AssetTypeLabel { get; }
+    public string? AssetTypeLabel { get; private set; }
 
-    public VersionTag? VersionTag { get; }
+    public VersionTag? VersionTag { get; private set; }
 
     public MountSource Source { get; }
 
@@ -61,6 +61,25 @@ public sealed class CutMount : Entity<Guid>
     internal void Relocate(FilePath filePath) => FilePath = filePath;
 
     internal void SetAdopted(bool isAdopted) => IsAdopted = isAdopted;
+
+    internal void SetArchivedPath(FilePath? archivedPath) => ArchivedPath = archivedPath;
+
+    internal void SetAssetTypeLabel(string? assetTypeLabel) =>
+        AssetTypeLabel = NormalizeAssetTypeLabel(assetTypeLabel);
+
+    internal void SetVersionTag(VersionTag? versionTag) => VersionTag = versionTag;
+
+    // 界面上的「—」只表示还没有类型，不能当成真实类型写入挂载。
+    public static string? NormalizeAssetTypeLabel(string? assetTypeLabel)
+    {
+        if (string.IsNullOrWhiteSpace(assetTypeLabel))
+        {
+            return null;
+        }
+
+        var trimmed = assetTypeLabel.Trim();
+        return trimmed == "—" ? null : trimmed;
+    }
 
     public static CutMount Restore(
         Guid id,
@@ -146,8 +165,9 @@ public sealed class CutCard : Entity<Guid>
         VersionTag? versionTag,
         MountSource source)
     {
-        var isAdopted = !_mounts.Any(mount => string.Equals(mount.AssetTypeLabel, assetTypeLabel, StringComparison.Ordinal));
-        var mount = new CutMount(filePath, assetTypeLabel, versionTag, source, isAdopted);
+        var normalizedType = CutMount.NormalizeAssetTypeLabel(assetTypeLabel);
+        var isAdopted = !_mounts.Any(mount => string.Equals(mount.AssetTypeLabel, normalizedType, StringComparison.Ordinal));
+        var mount = new CutMount(filePath, normalizedType, versionTag, source, isAdopted);
         _mounts.Add(mount);
         return mount;
     }
@@ -331,7 +351,36 @@ public sealed class CutPlan : AggregateRoot<Guid>
             _manuallyUnmountedPaths.Remove(filePath.Value);
         }
 
-        return Result.Success(card.AddMount(filePath, assetTypeLabel, versionTag, source));
+        return Result.Success(card.AddMount(filePath, CutMount.NormalizeAssetTypeLabel(assetTypeLabel), versionTag, source));
+    }
+
+    public Result RepairMountAssetType(Guid mountId, string? assetTypeLabel)
+    {
+        var mount = _cards.SelectMany(card => card.Mounts).FirstOrDefault(item => item.Id == mountId);
+        if (mount is null)
+        {
+            return Result.Failure("找不到要补类型的挂载。");
+        }
+
+        mount.SetAssetTypeLabel(assetTypeLabel);
+        return Result.Success();
+    }
+
+    // 旧挂载没有记下版本时，按文件名补认。已经有版本的挂载保持原样，避免覆盖用户确认过的记录。
+    public Result RepairMountVersionTag(Guid mountId, VersionTag? versionTag)
+    {
+        var mount = _cards.SelectMany(card => card.Mounts).FirstOrDefault(item => item.Id == mountId);
+        if (mount is null)
+        {
+            return Result.Failure("找不到要补版本的挂载。");
+        }
+
+        if (mount.VersionTag is null && versionTag is not null)
+        {
+            mount.SetVersionTag(versionTag);
+        }
+
+        return Result.Success();
     }
 
     // 把已经挂在其他卡上的文件改挂到目标卡。目标卡保留这份文件，其他卡上的同一文件会卸下。
@@ -633,6 +682,29 @@ public sealed class CutPlan : AggregateRoot<Guid>
         }
 
         return card.AdoptMount(mountId);
+    }
+
+    public Result RecordMountArchive(Guid mountId, FilePath archivedPath)
+    {
+        var mount = _cards.SelectMany(card => card.Mounts).FirstOrDefault(item => item.Id == mountId);
+        if (mount is null)
+        {
+            return Result.Failure("找不到要记录归档位置的挂载。");
+        }
+
+        mount.SetArchivedPath(archivedPath);
+        return Result.Success();
+    }
+
+    public void ClearMissingArchivePaths()
+    {
+        foreach (var mount in _cards.SelectMany(card => card.Mounts))
+        {
+            if (mount.ArchivedPath is { } archivedPath && !File.Exists(archivedPath.Value))
+            {
+                mount.SetArchivedPath(null);
+            }
+        }
     }
 
     // 即时改名仍会改文件名。扫描前先把挂载路径改到新位置，避免旧路径失联、新文件又被重新挂上。

@@ -118,15 +118,17 @@ public sealed class ReorderCutsHandler
         var batch = OperationBatch.Create(command.ProjectId, BatchOperationType.Rename);
         AddStagedRenameEntries(batch, readyItems);
 
-        await _fileSystemGateway.ApplyOperationsAsync(batch, progress, cancellationToken);
-
-        var completeResult = batch.Complete();
-        if (completeResult.IsFailure)
+        var commitResult = await OperationBatchCommit.SavePlanApplyAndCompleteAsync(
+            batch,
+            _batchRepository,
+            _fileSystemGateway,
+            progress,
+            cancellationToken);
+        if (commitResult.IsFailure)
         {
-            return Result.Failure<ReorderCutsResult>(completeResult.Error ?? "卡号重排序未完成。");
+            return Result.Failure<ReorderCutsResult>(commitResult.Error ?? "卡号重排序未完成。");
         }
 
-        await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
         var renamedCount = readyItems.Count; // Complete() already guarantees all staged ops succeeded (incl. two-phase temps).

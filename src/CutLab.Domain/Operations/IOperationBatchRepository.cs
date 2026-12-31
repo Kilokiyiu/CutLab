@@ -14,4 +14,13 @@ public interface IOperationBatchRepository
         ProjectId projectId,
         int limit = 20,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<OperationBatch>> ListPendingAsync(
+        ProjectId projectId,
+        CancellationToken cancellationToken = default);
+
+    Task<OperationBatch?> GetByIdAsync(
+        ProjectId projectId,
+        Guid batchId,
+        CancellationToken cancellationToken = default);
 }

@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CutLab.App.Services;
+using CutLab.Application.Common;
 using CutLab.Application.CutPlans;
 using CutLab.Domain.Common;
 using CutLab.Domain.Cuts;
@@ -269,6 +270,7 @@ public partial class MainWindowViewModel
         {
             await PrepareManualMountWorkflowAsync(loaded.Value);
             await MigrateLegacyDrawingsAsync(loaded.Value);
+            await RepairLoadedCutPlanAsync(loaded.Value);
             ShowCutPlan(loaded.Value);
             return;
         }
@@ -398,8 +400,12 @@ public partial class MainWindowViewModel
         RefreshLinkHighlights();
         NotifyMountCommandsChanged();
         InsertCutCommand.NotifyCanExecuteChanged();
+        ArchiveCutPlanCommand.NotifyCanExecuteChanged();
+        CreateArchiveDirectoriesCommand.NotifyCanExecuteChanged();
+        MoveToArchiveCommand.NotifyCanExecuteChanged();
         UpdateEditUndoState();
         OnPropertyChanged(nameof(UsesCutPlanWorkflow));
+        OnPropertyChanged(nameof(UsesLegacyArchiveButtons));
         OnPropertyChanged(nameof(InsertCutButtonText));
     }
 
@@ -408,6 +414,11 @@ public partial class MainWindowViewModel
         var path = mount?.FilePath.Value ?? string.Empty;
         var missing = mount is not null && !File.Exists(path);
         var placeholder = mount is null;
+        var archived = !placeholder
+            && !missing
+            && card.Mounts.Where(item => item.IsAdopted).All(item =>
+                item.ArchivedPath is { } archivedPath && File.Exists(archivedPath.Value))
+            && card.Mounts.Any(item => item.IsAdopted);
         return new PreviewRowViewModel(
             card.CutNumber.ToString(),
             card.CutNumber,
@@ -415,7 +426,7 @@ public partial class MainWindowViewModel
             placeholder ? "（待添加素材）" : Path.GetFileName(path),
             card.CutNumber.ToString(),
             missing ? "Missing" : placeholder ? "PendingInsert" : "Pending",
-            missing ? "素材失联。" : placeholder ? "尚未挂载素材。" : "已挂载素材。",
+            missing ? "素材失联。" : placeholder ? "尚未挂载素材。" : archived ? "已归档。" : "已挂载素材。",
             card.CutNumber.Episode,
             card.CutNumber.Scene,
             mount?.AssetTypeLabel,
@@ -435,6 +446,70 @@ public partial class MainWindowViewModel
 
         _currentCutPlan.SetSourcePath(_catalogSourcePath);
         await _saveCutPlanHandler.HandleAsync(_currentCutPlan);
+    }
+
+    private async Task RepairLoadedCutPlanAsync(CutPlan plan)
+    {
+        var changed = false;
+        foreach (var mount in plan.Cards.SelectMany(card => card.Mounts).ToList())
+        {
+            var needsType = CutMount.NormalizeAssetTypeLabel(mount.AssetTypeLabel) is null;
+            var needsVersion = mount.VersionTag is null;
+            if (!needsType && !needsVersion)
+            {
+                continue;
+            }
+
+            var identity = await ResolveMountFileIdentityAsync(mount.FilePath.Value);
+            if (needsType
+                && !string.Equals(mount.AssetTypeLabel, identity.AssetTypeLabel, StringComparison.Ordinal)
+                && plan.RepairMountAssetType(mount.Id, identity.AssetTypeLabel).IsSuccess)
+            {
+                changed = true;
+            }
+
+            if (needsVersion
+                && identity.VersionTag is not null
+                && plan.RepairMountVersionTag(mount.Id, identity.VersionTag).IsSuccess
+                && mount.VersionTag is not null)
+            {
+                changed = true;
+            }
+        }
+
+        var missingArchive = plan.Cards
+            .SelectMany(card => card.Mounts)
+            .Any(mount => mount.ArchivedPath is { } archivedPath && !File.Exists(archivedPath.Value));
+        if (missingArchive)
+        {
+            plan.ClearMissingArchivePaths();
+            changed = true;
+        }
+
+        if (!changed || _saveCutPlanHandler is null)
+        {
+            return;
+        }
+
+        await _saveCutPlanHandler.HandleAsync(plan);
+    }
+
+    private async Task<MountFileIdentity> ResolveMountFileIdentityAsync(string filePath)
+    {
+        if (_recognitionService is null
+            || _animationProjectRepository is null
+            || _currentProjectId is null)
+        {
+            return new MountFileIdentity(null, null);
+        }
+
+        var project = await _animationProjectRepository.GetByIdAsync(_currentProjectId.Value);
+        if (project is null)
+        {
+            return new MountFileIdentity(null, null);
+        }
+
+        return MountAssetTypeResolver.Recognize(_recognitionService, project, filePath);
     }
 
     private void SyncCutPlanFromRows()
@@ -1169,7 +1244,7 @@ public partial class MainWindowViewModel
             return;
         }
 
-        await TryMountFileOntoCardAsync(card, filePath, SelectedPreviewRow.AssetTypeLabel);
+        await TryMountFileOntoCardAsync(card, filePath);
     }
 
     public async Task MountFileOntoCardAsync(PreviewRowViewModel cardRow, string filePath)
@@ -1186,10 +1261,10 @@ public partial class MainWindowViewModel
             return;
         }
 
-        await TryMountFileOntoCardAsync(card, filePath, cardRow.AssetTypeLabel);
+        await TryMountFileOntoCardAsync(card, filePath);
     }
 
-    private async Task<bool> TryMountFileOntoCardAsync(CutCard card, string filePath, string? assetTypeLabel)
+    private async Task<bool> TryMountFileOntoCardAsync(CutCard card, string filePath)
     {
         if (_currentCutPlan is null || string.IsNullOrWhiteSpace(filePath))
         {
@@ -1203,11 +1278,14 @@ public partial class MainWindowViewModel
             return false;
         }
 
+        var identity = await ResolveMountFileIdentityAsync(filePath);
+        var assetTypeLabel = identity.AssetTypeLabel;
+        var versionTag = identity.VersionTag;
         var owners = _currentCutPlan.FindMountOwners(path);
         Result<CutMount> mounted;
         if (owners.Count == 0)
         {
-            mounted = _currentCutPlan.Mount(card.Id, path, assetTypeLabel, null, MountSource.Manual);
+            mounted = _currentCutPlan.Mount(card.Id, path, assetTypeLabel, versionTag, MountSource.Manual);
         }
         else
         {
@@ -1222,8 +1300,8 @@ public partial class MainWindowViewModel
             }
 
             mounted = choice == MountConflictChoice.Replace
-                ? _currentCutPlan.MoveMountToCard(card.Id, path, assetTypeLabel, null, MountSource.Manual)
-                : _currentCutPlan.Mount(card.Id, path, assetTypeLabel, null, MountSource.Manual, allowAdditionalCards: true);
+                ? _currentCutPlan.MoveMountToCard(card.Id, path, assetTypeLabel, versionTag, MountSource.Manual)
+                : _currentCutPlan.Mount(card.Id, path, assetTypeLabel, versionTag, MountSource.Manual, allowAdditionalCards: true);
         }
 
         if (mounted.IsFailure)
@@ -1320,6 +1398,8 @@ public partial class MainWindowViewModel
     }
 
     public bool UsesCutPlanWorkflow => _usingCutPlan;
+
+    public bool UsesLegacyArchiveButtons => !_usingCutPlan;
 
     public string InsertCutButtonText => _usingCutPlan ? "插卡" : "插卡重命名";
 

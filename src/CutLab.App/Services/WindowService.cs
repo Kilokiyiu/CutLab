@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using CutLab.App.ViewModels;
 using CutLab.App.Views;
+using CutLab.Application.Common;
 using CutLab.Domain.Projects;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -17,6 +18,12 @@ public interface IWindowService
     Task<NewProjectDialogResult?> ShowNewProjectAsync();
 
     Task<bool> ConfirmAsync(string title, string message);
+
+    Task<bool> ConfirmArchiveAsync(string title, string summary, IReadOnlyList<string> lines);
+
+    Task<IncompleteBatchChoice?> ChooseIncompleteBatchAsync(string title, string summary, IReadOnlyList<string> lines);
+
+    Task ShowOperationReportAsync(string title, string summary, IReadOnlyList<string> lines);
 
     Task<MountConflictChoice> ChooseMountConflictAsync(string title, string message);
 
@@ -95,6 +102,70 @@ public sealed class WindowService : IWindowService
         return result == true;
     }
 
+    public async Task<bool> ConfirmArchiveAsync(string title, string summary, IReadOnlyList<string> lines)
+    {
+        if (_owner is null)
+        {
+            return false;
+        }
+
+        Window? dialog = null;
+        dialog = new Window
+        {
+            Title = title,
+            Width = 760,
+            Height = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = BuildArchiveConfirmContent(summary, lines, confirmed => dialog!.Close(confirmed))
+        };
+
+        var result = await dialog.ShowDialog<bool?>(_owner);
+        return result == true;
+    }
+
+    public async Task<IncompleteBatchChoice?> ChooseIncompleteBatchAsync(
+        string title,
+        string summary,
+        IReadOnlyList<string> lines)
+    {
+        if (_owner is null)
+        {
+            return null;
+        }
+
+        Window? dialog = null;
+        dialog = new Window
+        {
+            Title = title,
+            Width = 760,
+            Height = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = BuildIncompleteBatchContent(summary, lines, choice => dialog!.Close(choice))
+        };
+
+        return await dialog.ShowDialog<IncompleteBatchChoice?>(_owner);
+    }
+
+    public async Task ShowOperationReportAsync(string title, string summary, IReadOnlyList<string> lines)
+    {
+        if (_owner is null)
+        {
+            return;
+        }
+
+        Window? dialog = null;
+        dialog = new Window
+        {
+            Title = title,
+            Width = 720,
+            Height = 480,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = BuildOperationReportContent(summary, lines, () => dialog!.Close())
+        };
+
+        await dialog.ShowDialog(_owner);
+    }
+
     public async Task<MountConflictChoice> ChooseMountConflictAsync(string title, string message)
     {
         if (_owner is null)
@@ -165,6 +236,135 @@ public sealed class WindowService : IWindowService
         buttons.Children.Add(okButton);
 
         panel.Children.Add(buttons);
+        return panel;
+    }
+
+    private static Control BuildArchiveConfirmContent(
+        string summary,
+        IReadOnlyList<string> lines,
+        Action<bool> close)
+    {
+        var panel = new DockPanel { Margin = new Thickness(20) };
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 16, 0, 0)
+        };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+
+        var cancelButton = new Button { Content = "取消" };
+        cancelButton.Click += (_, _) => close(false);
+        buttons.Children.Add(cancelButton);
+
+        var confirmButton = new Button { Content = "执行归档", Classes = { "primary" } };
+        confirmButton.Click += (_, _) => close(true);
+        buttons.Children.Add(confirmButton);
+        panel.Children.Add(buttons);
+
+        var body = new DockPanel();
+        var summaryBlock = new TextBlock
+        {
+            Text = summary,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        DockPanel.SetDock(summaryBlock, Dock.Top);
+        body.Children.Add(summaryBlock);
+        body.Children.Add(new ScrollViewer
+        {
+            Content = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, lines),
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
+            }
+        });
+        panel.Children.Add(body);
+        return panel;
+    }
+
+    private static Control BuildIncompleteBatchContent(
+        string summary,
+        IReadOnlyList<string> lines,
+        Action<IncompleteBatchChoice> close)
+    {
+        var panel = new DockPanel { Margin = new Thickness(20) };
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 16, 0, 0)
+        };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+
+        var keepButton = new Button { Content = "保留现状并结束" };
+        keepButton.Click += (_, _) => close(IncompleteBatchChoice.KeepAndClose);
+        buttons.Children.Add(keepButton);
+
+        var rollbackButton = new Button { Content = "回滚可确认的项", Classes = { "primary" } };
+        rollbackButton.Click += (_, _) => close(IncompleteBatchChoice.RollbackSafeItems);
+        buttons.Children.Add(rollbackButton);
+        panel.Children.Add(buttons);
+
+        var body = new DockPanel();
+        var summaryBlock = new TextBlock
+        {
+            Text = summary,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        DockPanel.SetDock(summaryBlock, Dock.Top);
+        body.Children.Add(summaryBlock);
+        body.Children.Add(new ScrollViewer
+        {
+            Content = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, lines),
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
+            }
+        });
+        panel.Children.Add(body);
+        return panel;
+    }
+
+    private static Control BuildOperationReportContent(
+        string summary,
+        IReadOnlyList<string> lines,
+        Action close)
+    {
+        var panel = new DockPanel { Margin = new Thickness(20) };
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 16, 0, 0)
+        };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        var okButton = new Button { Content = "确定", Classes = { "primary" } };
+        okButton.Click += (_, _) => close();
+        buttons.Children.Add(okButton);
+        panel.Children.Add(buttons);
+
+        var body = new DockPanel();
+        var summaryBlock = new TextBlock
+        {
+            Text = summary,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        DockPanel.SetDock(summaryBlock, Dock.Top);
+        body.Children.Add(summaryBlock);
+        body.Children.Add(new ScrollViewer
+        {
+            Content = new TextBlock
+            {
+                Text = string.Join(Environment.NewLine, lines),
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap
+            }
+        });
+        panel.Children.Add(body);
         return panel;
     }
 

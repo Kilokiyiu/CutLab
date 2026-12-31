@@ -91,15 +91,17 @@ public sealed class ExecuteRenameHandler
             batch.AddEntry(OperationKind.Rename, item.SourcePath, item.TargetPath);
         }
 
-        await _fileSystemGateway.ApplyOperationsAsync(batch, progress, cancellationToken);
-
-        var completeResult = batch.Complete();
-        if (completeResult.IsFailure)
+        var commitResult = await OperationBatchCommit.SavePlanApplyAndCompleteAsync(
+            batch,
+            _batchRepository,
+            _fileSystemGateway,
+            progress,
+            cancellationToken);
+        if (commitResult.IsFailure)
         {
-            return Result.Failure<ExecuteRenameResult>(completeResult.Error ?? "重命名未完成。");
+            return Result.Failure<ExecuteRenameResult>(commitResult.Error ?? "重命名未完成。");
         }
 
-        await _batchRepository.SaveAsync(batch, cancellationToken);
         await _unitOfWork.CommitAsync(cancellationToken);
 
         var renamedCount = batch.GetSuccessfulEntries().Count;

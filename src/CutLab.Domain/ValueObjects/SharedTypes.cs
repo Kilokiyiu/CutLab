@@ -50,19 +50,22 @@ public enum BatchOperationType
 {
     Rename,
     Move,
-    CreateDirectories
+    CreateDirectories,
+    Copy
 }
 
 public enum BatchStatus
 {
     Pending,
     Applied,
-    Undone
+    Undone,
+    Interrupted
 }
 
 public enum OperationKind
 {
     Rename,
     Move,
-    CreateDirectory
+    CreateDirectory,
+    Copy
 }

@@ -36,7 +36,7 @@ internal sealed class InMemoryOperationBatchRepository : IOperationBatchReposito
     public Task SaveAsync(OperationBatch batch, CancellationToken cancellationToken = default)
     {
         _batches.RemoveAll(b => b.Id == batch.Id);
-        _batches.Add(batch);
+        _batches.Add(Clone(batch));
         return Task.CompletedTask;
     }
 
@@ -47,6 +47,7 @@ internal sealed class InMemoryOperationBatchRepository : IOperationBatchReposito
         var batch = _batches
             .Where(b => b.ProjectId == projectId && b.Status == BatchStatus.Applied)
             .OrderByDescending(b => b.AppliedAt)
+            .Select(Clone)
             .FirstOrDefault();
 
         return Task.FromResult(batch);
@@ -58,13 +59,50 @@ internal sealed class InMemoryOperationBatchRepository : IOperationBatchReposito
         CancellationToken cancellationToken = default)
     {
         var batches = _batches
-            .Where(b => b.ProjectId == projectId && b.AppliedAt is not null)
-            .OrderByDescending(b => b.AppliedAt)
+            .Where(b => b.ProjectId == projectId)
+            .OrderByDescending(b => b.AppliedAt ?? DateTimeOffset.MinValue)
             .Take(limit)
+            .Select(Clone)
             .ToList();
 
         return Task.FromResult<IReadOnlyList<OperationBatch>>(batches);
     }
+
+    public Task<IReadOnlyList<OperationBatch>> ListPendingAsync(
+        ProjectId projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var batches = _batches
+            .Where(b => b.ProjectId == projectId && b.Status == BatchStatus.Pending)
+            .Select(Clone)
+            .ToList();
+        return Task.FromResult<IReadOnlyList<OperationBatch>>(batches);
+    }
+
+    public Task<OperationBatch?> GetByIdAsync(
+        ProjectId projectId,
+        Guid batchId,
+        CancellationToken cancellationToken = default)
+    {
+        var batch = _batches.FirstOrDefault(b => b.ProjectId == projectId && b.Id == batchId);
+        return Task.FromResult(batch is null ? null : Clone(batch));
+    }
+
+    private static OperationBatch Clone(OperationBatch batch) =>
+        OperationBatch.Restore(
+            batch.Id,
+            batch.ProjectId,
+            batch.OperationType,
+            batch.Status,
+            batch.AppliedAt,
+            batch.Entries.Select(entry => FileOperationEntry.Restore(
+                entry.Id,
+                entry.Kind,
+                entry.SourcePath,
+                entry.TargetPath,
+                entry.Success,
+                entry.CompletedSize,
+                entry.CompletedLastWriteTimeUtcTicks)));
 }
 
 internal sealed class JsonUnitOfWork : Application.Common.Interfaces.IUnitOfWork

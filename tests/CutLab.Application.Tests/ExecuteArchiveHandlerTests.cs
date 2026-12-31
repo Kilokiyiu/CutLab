@@ -52,9 +52,11 @@ public class ExecuteArchiveHandlerTests
             var archiveHandler = new ExecuteArchiveHandler(
                 projectRepository,
                 sessionRepository,
+                new JsonCutPlanRepository(Path.Combine(tempDir, "cutplans")),
                 batchRepository,
                 fileSystemGateway,
                 new TemplateArchivePathResolver(),
+                new TemplateNamingService(),
                 unitOfWork);
 
             var result = await archiveHandler.HandleAsync(new ExecuteArchiveCommand(
@@ -128,9 +130,11 @@ public class ExecuteArchiveHandlerTests
             var archiveHandler = new ExecuteArchiveHandler(
                 projectRepository,
                 sessionRepository,
+                new JsonCutPlanRepository(Path.Combine(tempDir, "cutplans")),
                 batchRepository,
                 fileSystemGateway,
                 new TemplateArchivePathResolver(),
+                new TemplateNamingService(),
                 unitOfWork);
 
             var result = await archiveHandler.HandleAsync(new ExecuteArchiveCommand(

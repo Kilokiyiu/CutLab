@@ -16,6 +16,7 @@ using CutLab.Application.Operations.ExecuteRename;
 using CutLab.Application.Operations.InsertCut;
 using CutLab.Application.Operations.ReorderCuts;
 using CutLab.Application.Operations.UndoLastOperation;
+using CutLab.Application.Operations.IncompleteBatch;
 using CutLab.Application.Operations.ListOperationHistory;
 using CutLab.Application.Projects.GetProject;
 using CutLab.Application.Projects.ProjectConfig;
@@ -37,6 +38,7 @@ using CutLab.Application.Scanning.ScanFolder;
 using CutLab.Domain.Cuts;
 using CutLab.Domain.Projects;
 using CutLab.Domain.Operations;
+using CutLab.Domain.Services;
 using CutLab.Domain.ValueObjects;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -60,6 +62,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly GetMissingCutsFromSessionHandler _getMissingCutsFromSessionHandler;
     private readonly GetMissingCutsFromCutPlanHandler? _getMissingCutsFromCutPlanHandler;
     private readonly UndoLastOperationHandler _undoLastOperationHandler;
+    private readonly InspectIncompleteBatchesHandler? _inspectIncompleteBatchesHandler;
+    private readonly RecoverIncompleteBatchHandler? _recoverIncompleteBatchHandler;
     private readonly InsertCutHandler _insertCutHandler;
     private readonly BatchAutoNumberUnrecognizedHandler _batchAutoNumberHandler;
     private readonly ReorderCutsHandler _reorderCutsHandler;
@@ -78,6 +82,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly ICutDrawingStore _cutDrawingStore;
     private readonly IUserPreferencesStore _userPreferencesStore;
     private readonly ICutCatalogStore _cutCatalogStore;
+    private readonly IRecognitionService? _recognitionService;
+    private readonly IAnimationProjectRepository? _animationProjectRepository;
 
     private ProjectId? _currentProjectId;
     private Guid? _currentSessionId;
@@ -126,7 +132,11 @@ public partial class MainWindowViewModel : ViewModelBase
         GetMissingCutsFromCutPlanHandler? getMissingCutsFromCutPlanHandler = null,
         CreateProjectFolderHandler? createProjectFolderHandler = null,
         ImportProjectAssetsHandler? importProjectAssetsHandler = null,
-        IProjectFolderStore? projectFolderStore = null)
+        IProjectFolderStore? projectFolderStore = null,
+        InspectIncompleteBatchesHandler? inspectIncompleteBatchesHandler = null,
+        RecoverIncompleteBatchHandler? recoverIncompleteBatchHandler = null,
+        IRecognitionService? recognitionService = null,
+        IAnimationProjectRepository? animationProjectRepository = null)
     {
         _fileDialogService = fileDialogService;
         _windowService = windowService;
@@ -166,6 +176,10 @@ public partial class MainWindowViewModel : ViewModelBase
         _applyScanToCutPlanHandler = applyScanToCutPlanHandler;
         _followMovedFilesHandler = followMovedFilesHandler;
         _getMissingCutsFromCutPlanHandler = getMissingCutsFromCutPlanHandler;
+        _inspectIncompleteBatchesHandler = inspectIncompleteBatchesHandler;
+        _recoverIncompleteBatchHandler = recoverIncompleteBatchHandler;
+        _recognitionService = recognitionService;
+        _animationProjectRepository = animationProjectRepository;
 
         var columnPreferences = _userPreferencesStore.Load();
         _shotColCutWidth = new GridLength(Math.Max(48, columnPreferences.ShotColCutWidth));
@@ -674,6 +688,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 _currentCutPlan = created;
                 _usingCutPlan = true;
                 OnPropertyChanged(nameof(UsesCutPlanWorkflow));
+                OnPropertyChanged(nameof(UsesLegacyArchiveButtons));
                 OnPropertyChanged(nameof(InsertCutButtonText));
             }
 
@@ -1392,16 +1407,75 @@ public partial class MainWindowViewModel : ViewModelBase
         });
     }
 
-    [RelayCommand(CanExecute = nameof(CanExecuteArchive))]
+    [RelayCommand(CanExecute = nameof(CanExecuteLegacyArchive))]
     private async Task CreateArchiveDirectoriesAsync()
     {
         await ExecuteArchiveAsync(ArchiveExecutionMode.CreateDirectoriesOnly, "正在创建归档目录...");
     }
 
-    [RelayCommand(CanExecute = nameof(CanExecuteArchive))]
+    [RelayCommand(CanExecute = nameof(CanExecuteLegacyArchive))]
     private async Task MoveToArchiveAsync()
     {
         await ExecuteArchiveAsync(ArchiveExecutionMode.MoveFiles, "正在移动文件到归档目录...");
+    }
+
+    [RelayCommand(CanExecute = nameof(CanArchiveCutPlan))]
+    private async Task ArchiveCutPlanAsync()
+    {
+        if (_currentProjectId is null)
+        {
+            return;
+        }
+
+        await RunOperationAsync(
+            DryRunOnly ? "正在预览归档..." : "正在归档...",
+            async progress =>
+            {
+                var preview = await _executeArchiveHandler.HandleAsync(new ExecuteArchiveCommand(
+                    _currentProjectId.Value,
+                    _currentSessionId,
+                    ArchiveExecutionMode.CopyFiles,
+                    DryRun: true,
+                    ConflictStrategy: CurrentConflictStrategy));
+
+                if (preview.IsFailure || preview.Value is null)
+                {
+                    return preview.Error ?? "归档预览失败。";
+                }
+
+                if (DryRunOnly)
+                {
+                    return $"归档预览：可执行 {preview.Value.ReadyCount}，跳过 {preview.Value.SkippedCount}。（仅预览模式）";
+                }
+
+                var confirmed = await _windowService.ConfirmArchiveAsync(
+                    "确认归档",
+                    BuildArchiveConfirmSummary(preview.Value),
+                    BuildArchiveConfirmLines(preview.Value.Items));
+                if (!confirmed)
+                {
+                    return "已取消归档。";
+                }
+
+                var result = await _executeArchiveHandler.HandleAsync(
+                    new ExecuteArchiveCommand(
+                        _currentProjectId.Value,
+                        _currentSessionId,
+                        ArchiveExecutionMode.CopyFiles,
+                        DryRun: false,
+                        ConflictStrategy: CurrentConflictStrategy,
+                        ExpectedFingerprint: preview.Value.Fingerprint),
+                    progress);
+
+                if (result.IsFailure || result.Value is null)
+                {
+                    return result.Error ?? "归档失败。";
+                }
+
+                await ReloadCutPlanAfterArchiveAsync();
+                await RefreshWorkAssetsAfterArchiveAsync();
+                return $"归档完成：成功 {result.Value.ExecutedCount}，跳过 {result.Value.SkippedCount}。原稿没有移动。";
+            });
     }
 
     [RelayCommand(CanExecute = nameof(CanDetectMissingCuts))]
@@ -1580,11 +1654,21 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             await FollowLatestFileMovesAsync(reverse: true);
-            await RescanAsync();
+            await ClearMissingArchivePathsAsync();
+            await RefreshWorkAssetsAfterArchiveAsync();
             await RefreshOperationHistoryAsync();
+            var summary = FormatUndoSummary(result.Value);
+            if (result.Value.Items.Any(item => item.Outcome != RevertOutcome.Recovered))
+            {
+                await _windowService.ShowOperationReportAsync(
+                    "撤销结果",
+                    summary,
+                    result.Value.Items.Select(FormatRevertLine).ToList());
+            }
+
             var undoHint = UndoableCount > 0 ? $"（还可撤销 {UndoableCount} 步）" : string.Empty;
             var rescanHint = _currentSessionId is null ? "列表未刷新，请确认素材目录后重新扫描。" : string.Empty;
-            return $"已撤销 {result.Value.RevertedCount} 项操作。{undoHint}{rescanHint}";
+            return $"{summary}{undoHint}{rescanHint}";
         });
     }
 
@@ -1647,6 +1731,140 @@ public partial class MainWindowViewModel : ViewModelBase
             var action = mode == ArchiveExecutionMode.CreateDirectoriesOnly ? "创建目录" : "移动文件";
             return $"{action}完成：成功 {result.Value.ExecutedCount}，跳过 {result.Value.SkippedCount}。";
         });
+    }
+
+    private string BuildArchiveConfirmSummary(ExecuteArchiveResult preview)
+    {
+        var scenes = preview.Items
+            .Select(item => item.CutId)
+            .Where(cutId => !string.IsNullOrWhiteSpace(cutId))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var projectName = SelectedProject?.Name ?? "当前项目";
+        var sourceRoot = string.IsNullOrWhiteSpace(SourcePath) ? "工作素材目录" : SourcePath;
+        return $"项目「{projectName}」。原稿目录：{sourceRoot}。将复制 {preview.ReadyCount} 项到项目归档目录，跳过 {preview.SkippedCount} 项。原稿留在原处。涉及卡号 {scenes.Count} 个。下列每行写明卡号、状态、原位置和归档位置。";
+    }
+
+    private static IReadOnlyList<string> BuildArchiveConfirmLines(IReadOnlyList<ArchivePlanItem> items)
+    {
+        return items.Select(item =>
+        {
+            var cut = string.IsNullOrWhiteSpace(item.CutId) ? "未分卡" : item.CutId;
+            var source = item.SourcePath?.Value ?? "—";
+            var status = item.Status switch
+            {
+                ArchivePlanStatus.Ready => "可执行",
+                ArchivePlanStatus.AlreadyInPlace => "已在目标位置",
+                ArchivePlanStatus.Conflict => "冲突",
+                _ => "跳过"
+            };
+            var message = string.IsNullOrWhiteSpace(item.Message) ? string.Empty : $"；{item.Message}";
+            return $"{cut} · {status} · {source} → {item.TargetPath.Value}{message}";
+        }).ToList();
+    }
+
+    private async Task ReloadCutPlanAfterArchiveAsync()
+    {
+        if (_currentProjectId is null || _loadCutPlanHandler is null)
+        {
+            return;
+        }
+
+        var loaded = await _loadCutPlanHandler.HandleAsync(new LoadCutPlanQuery(_currentProjectId.Value));
+        if (loaded.IsSuccess && loaded.Value is not null)
+        {
+            ShowCutPlan(loaded.Value);
+        }
+    }
+
+    private async Task RecoverIncompleteBatchesAsync()
+    {
+        if (_currentProjectId is null
+            || _inspectIncompleteBatchesHandler is null
+            || _recoverIncompleteBatchHandler is null)
+        {
+            return;
+        }
+
+        var inspected = await _inspectIncompleteBatchesHandler.HandleAsync(
+            new InspectIncompleteBatchesQuery(_currentProjectId.Value));
+        if (inspected.IsFailure || inspected.Value is null || inspected.Value.Count == 0)
+        {
+            if (inspected.IsFailure)
+            {
+                StatusMessage = inspected.Error ?? "未完成批次无法读取。";
+            }
+
+            return;
+        }
+
+        foreach (var batch in inspected.Value)
+        {
+            var lines = batch.Items.Select(item =>
+                $"{FormatKind(item.Kind)} · {item.Message} · {item.SourcePath} → {item.TargetPath}").ToList();
+            var choice = await _windowService.ChooseIncompleteBatchAsync(
+                "发现未完成批次",
+                "上次写入没有正常结束。可以回滚仍与完成记录一致的项，或保留现状并结束这次批次。归属不明确的文件不会自动删除。",
+                lines);
+            if (choice is null)
+            {
+                StatusMessage = "未完成批次还在，下次打开项目时会再询问。";
+                return;
+            }
+
+            var recovered = await _recoverIncompleteBatchHandler.HandleAsync(
+                new RecoverIncompleteBatchCommand(_currentProjectId.Value, batch.BatchId, choice.Value));
+            if (recovered.IsFailure || recovered.Value is null)
+            {
+                StatusMessage = recovered.Error ?? "未完成批次处理失败。";
+                return;
+            }
+
+            await ClearMissingArchivePathsAsync();
+            await RefreshWorkAssetsAfterArchiveAsync();
+            await RefreshOperationHistoryAsync();
+            StatusMessage = choice == IncompleteBatchChoice.RollbackSafeItems
+                ? $"已回滚 {recovered.Value.RecoveredCount} 项，其余 {recovered.Value.LeftCount} 项保持原样。"
+                : "已保留现状，并结束这次未完成批次。";
+        }
+    }
+
+    private static string FormatUndoSummary(UndoLastOperationResult result) =>
+        $"已恢复 {result.RecoveredCount} 项，已改动未处理 {result.ChangedCount} 项，找不到 {result.MissingCount} 项，失败 {result.FailedCount} 项，无法核对 {result.UnverifiableCount} 项。";
+
+    private static string FormatRevertLine(FileOperationRevertResult item) =>
+        $"{FormatKind(item.Kind)} · {item.Message} · {item.SourcePath} → {item.TargetPath}";
+
+    private static string FormatKind(OperationKind kind) => kind switch
+    {
+        OperationKind.Copy => "复制",
+        OperationKind.Move => "移动",
+        OperationKind.Rename => "重命名",
+        OperationKind.CreateDirectory => "建目录",
+        _ => kind.ToString()
+    };
+
+    private async Task ClearMissingArchivePathsAsync()
+    {
+        if (!_usingCutPlan || _currentCutPlan is null || _saveCutPlanHandler is null)
+        {
+            return;
+        }
+
+        _currentCutPlan.ClearMissingArchivePaths();
+        await _saveCutPlanHandler.HandleAsync(_currentCutPlan);
+        ShowCutPlan(_currentCutPlan);
+    }
+
+    private async Task RefreshWorkAssetsAfterArchiveAsync()
+    {
+        if (IsFolderProject)
+        {
+            await ListFolderProjectAssetsAsync();
+            return;
+        }
+
+        await RescanAsync();
     }
 
     private async Task RunOperationAsync(string progressMessage, Func<Task<string>> operation) =>
@@ -1855,6 +2073,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         await LoadCutPlanForCurrentProjectAsync();
+        await RecoverIncompleteBatchesAsync();
         UpdateFolderProjectMode();
         if (IsFolderProject && version == _projectSelectionVersion)
         {
@@ -2402,7 +2621,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private bool CanExecuteRename() => !IsBusy && _currentSessionId is not null;
 
-    private bool CanExecuteArchive() => !IsBusy && _currentSessionId is not null;
+    private bool CanExecuteLegacyArchive() => !IsBusy && !_usingCutPlan && _currentSessionId is not null;
+
+    private bool CanArchiveCutPlan() => !IsBusy && _usingCutPlan && _currentProjectId is not null;
 
     private bool CanDetectMissingCuts() => !IsBusy && CanExportReports();
 
@@ -2449,6 +2670,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ExecuteRenameCommand.NotifyCanExecuteChanged();
         CreateArchiveDirectoriesCommand.NotifyCanExecuteChanged();
         MoveToArchiveCommand.NotifyCanExecuteChanged();
+        ArchiveCutPlanCommand.NotifyCanExecuteChanged();
         DetectMissingCutsCommand.NotifyCanExecuteChanged();
         ExportMissingCutsCommand.NotifyCanExecuteChanged();
         DetectFrameSequencesCommand.NotifyCanExecuteChanged();

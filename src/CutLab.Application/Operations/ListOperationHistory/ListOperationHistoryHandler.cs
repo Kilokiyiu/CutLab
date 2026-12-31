@@ -52,6 +52,7 @@ public sealed class ListOperationHistoryHandler
             BatchOperationType.Rename => "重命名",
             BatchOperationType.Move => "归档移动",
             BatchOperationType.CreateDirectories => "创建目录",
+            BatchOperationType.Copy => "归档复制",
             _ => batch.OperationType.ToString()
         };
 
@@ -59,6 +60,8 @@ public sealed class ListOperationHistoryHandler
         {
             BatchStatus.Applied => "可撤销",
             BatchStatus.Undone => "已撤销",
+            BatchStatus.Pending => "未完成",
+            BatchStatus.Interrupted => "已中断",
             _ => batch.Status.ToString()
         };
 

@@ -116,9 +116,11 @@
 
                 <Separator/>
 
-                <MenuItem Header="创建归档目录" Command="{Binding CreateArchiveDirectoriesCommand}"/>
+                <MenuItem Header="创建归档目录" Command="{Binding CreateArchiveDirectoriesCommand}" IsVisible="{Binding UsesLegacyArchiveButtons}"/>
 
-                <MenuItem Header="移动到归档" Command="{Binding MoveToArchiveCommand}"/>
+                <MenuItem Header="移动到归档" Command="{Binding MoveToArchiveCommand}" IsVisible="{Binding UsesLegacyArchiveButtons}"/>
+
+                <MenuItem Header="归档" Command="{Binding ArchiveCutPlanCommand}" IsVisible="{Binding UsesCutPlanWorkflow}"/>
 
                 <Separator/>
 
@@ -184,9 +186,11 @@
 
                     <Border Classes="toolbar-separator"/>
 
-                    <Button Classes="toolbar-btn" Content="建归档" Command="{Binding CreateArchiveDirectoriesCommand}"/>
+                    <Button Classes="toolbar-btn" Content="建归档" Command="{Binding CreateArchiveDirectoriesCommand}" IsVisible="{Binding UsesLegacyArchiveButtons}"/>
 
-                    <Button Classes="toolbar-btn" Content="移归档" Command="{Binding MoveToArchiveCommand}"/>
+                    <Button Classes="toolbar-btn" Content="移归档" Command="{Binding MoveToArchiveCommand}" IsVisible="{Binding UsesLegacyArchiveButtons}"/>
+
+                    <Button Classes="toolbar-btn" Content="归档" Command="{Binding ArchiveCutPlanCommand}" IsVisible="{Binding UsesCutPlanWorkflow}"/>
 
                     <Button Classes="toolbar-btn" Content="缺卡" Command="{Binding DetectMissingCutsCommand}"/>
 

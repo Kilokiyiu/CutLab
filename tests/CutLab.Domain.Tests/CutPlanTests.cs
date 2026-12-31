@@ -38,6 +38,48 @@ public class CutPlanTests
     }
 
     [Fact]
+    public void Mount_ShouldTreatDisplayPlaceholderAsEmptyType()
+    {
+        var plan = CutPlan.Create(ProjectId.New());
+        var card = plan.AddCard(new CutNumber(1, 1, 1)).Value!;
+
+        var mounted = plan.Mount(card.Id, new FilePath(@"C:\work\C001.png"), "—", null, MountSource.Manual);
+
+        Assert.True(mounted.IsSuccess);
+        Assert.Null(mounted.Value!.AssetTypeLabel);
+    }
+
+    [Fact]
+    public void RepairMountVersionTag_ShouldFillMissingVersionAndKeepExistingOne()
+    {
+        var plan = CutPlan.Create(ProjectId.New());
+        var card = plan.AddCard(new CutNumber(1, 1, 1)).Value!;
+        var empty = plan.Mount(card.Id, new FilePath(@"C:\work\C001_原画_v2.clip"), "原画", null, MountSource.Manual).Value!;
+        var kept = plan.Mount(card.Id, new FilePath(@"C:\work\C001_动画.clip"), "动画", new VersionTag("v1"), MountSource.Manual).Value!;
+
+        Assert.True(plan.RepairMountVersionTag(empty.Id, new VersionTag("v2")).IsSuccess);
+        Assert.True(plan.RepairMountVersionTag(kept.Id, new VersionTag("v3")).IsSuccess);
+
+        Assert.Equal(new VersionTag("v2"), empty.VersionTag);
+        Assert.Equal(new VersionTag("v1"), kept.VersionTag);
+    }
+
+    [Fact]
+    public void Restore_ShouldTreatDisplayPlaceholderAsEmptyType()
+    {
+        var restored = CutMount.Restore(
+            Guid.NewGuid(),
+            new FilePath(@"C:\work\C001.png"),
+            "—",
+            null,
+            MountSource.Manual,
+            true,
+            null);
+
+        Assert.Null(restored.AssetTypeLabel);
+    }
+
+    [Fact]
     public void Mount_ShouldRejectAFileAlreadyMountedAndClearItFromUnmountedFiles()
     {
         var plan = CutPlan.Create(ProjectId.New());
