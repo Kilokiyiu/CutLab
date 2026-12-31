@@ -228,7 +228,7 @@ public sealed class CutPlan : AggregateRoot<Guid>
     // 扫描看到、但还没有挂到任何卡上的文件。
     public IReadOnlyList<UnmountedFile> UnmountedFiles => _unmountedFiles.AsReadOnly();
 
-    // 这个项目里已经扫描过的素材文件夹。不同场景的文件按这里的路径分开显示。
+    // 这个项目里已经扫描过的素材文件夹，含递归扫描时看到的子文件夹。文件归到路径最长的那一层。
     public IReadOnlyList<string> ScannedFolders => _scannedFolders.AsReadOnly();
 
     // 旧数据里的自动挂载只退回一次。完成后重开项目要保留用户后来手动挂上的文件。
@@ -758,6 +758,7 @@ public sealed class CutPlan : AggregateRoot<Guid>
                      .Where(item => !string.IsNullOrWhiteSpace(item.FilePath.Value))
                      .OrderBy(item => item.FilePath.Value, StringComparer.OrdinalIgnoreCase))
         {
+            RememberFoldersForFile(item.FilePath.Value, folder);
             if (FindMountOwner(item.FilePath) is not null)
             {
                 continue;
@@ -765,6 +766,68 @@ public sealed class CutPlan : AggregateRoot<Guid>
 
             AddUnmountedFile(item.FilePath);
         }
+
+        foreach (var mountPath in _cards.SelectMany(card => card.Mounts.Select(mount => mount.FilePath.Value)))
+        {
+            if (IsUnderFolder(mountPath, folder))
+            {
+                RememberFoldersForFile(mountPath, folder);
+            }
+        }
+
+        PruneEmptyDescendantFolders(folder);
+    }
+
+    private void RememberFoldersForFile(string filePath, string scanRoot)
+    {
+        var root = NormalizeFolder(scanRoot);
+        var current = NormalizeFolder(Path.GetDirectoryName(filePath));
+        while (current.Length > 0)
+        {
+            if (!string.Equals(current, root, StringComparison.OrdinalIgnoreCase)
+                && !IsUnderFolder(current, root))
+            {
+                break;
+            }
+
+            RememberScannedFolder(current);
+            if (string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = NormalizeFolder(Path.GetDirectoryName(current));
+        }
+    }
+
+    private void PruneEmptyDescendantFolders(string scanRoot)
+    {
+        var root = NormalizeFolder(scanRoot);
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { root };
+        foreach (var filePath in _unmountedFiles.Select(file => file.FilePath.Value)
+                     .Concat(_cards.SelectMany(card => card.Mounts.Select(mount => mount.FilePath.Value))))
+        {
+            if (!IsUnderFolder(filePath, root))
+            {
+                continue;
+            }
+
+            var current = NormalizeFolder(Path.GetDirectoryName(filePath));
+            while (current.Length > 0)
+            {
+                keep.Add(current);
+                if (string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = NormalizeFolder(Path.GetDirectoryName(current));
+            }
+        }
+
+        _scannedFolders.RemoveAll(folder =>
+            IsUnderFolder(folder, root)
+            && !keep.Contains(NormalizeFolder(folder)));
     }
 
     // 旧项目第一次进入手动挂载流程时，把现有挂载全部退回未挂载，卡和备注留下。

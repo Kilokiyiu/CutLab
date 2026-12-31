@@ -180,6 +180,43 @@ public class CutPlanTests
     }
 
     [Fact]
+    public void ApplyScan_ShouldRememberSubfoldersAndDropThemWhenTheyHaveNoFiles()
+    {
+        var plan = CutPlan.Create(ProjectId.New());
+
+        plan.ApplyScan(
+            @"C:\work",
+            [
+                new CutPlanScanItem(new FilePath(@"C:\work\root.png"), null, null, null),
+                new CutPlanScanItem(new FilePath(@"C:\work\场A\a.png"), new CutNumber(1, 1, 1), "原画", null),
+                new CutPlanScanItem(new FilePath(@"C:\work\场B\nested\b.png"), new CutNumber(1, 2, 1), "原画", null)
+            ]);
+
+        Assert.Empty(plan.Cards);
+        Assert.Contains(@"C:\work", plan.ScannedFolders);
+        Assert.Contains(@"C:\work\场A", plan.ScannedFolders);
+        Assert.Contains(@"C:\work\场B", plan.ScannedFolders);
+        Assert.Contains(@"C:\work\场B\nested", plan.ScannedFolders);
+        Assert.Equal(@"C:\work", plan.ResolveScanFolder(@"C:\work\root.png"));
+        Assert.Equal(@"C:\work\场A", plan.ResolveScanFolder(@"C:\work\场A\a.png"));
+        Assert.Equal(@"C:\work\场B\nested", plan.ResolveScanFolder(@"C:\work\场B\nested\b.png"));
+        Assert.Equal(3, plan.UnmountedFiles.Count);
+
+        plan.ApplyScan(
+            @"C:\work",
+            [
+                new CutPlanScanItem(new FilePath(@"C:\work\root.png"), null, null, null),
+                new CutPlanScanItem(new FilePath(@"C:\work\场B\nested\b.png"), new CutNumber(1, 2, 1), "原画", null)
+            ]);
+
+        Assert.DoesNotContain(@"C:\work\场A", plan.ScannedFolders);
+        Assert.Contains(@"C:\work\场B", plan.ScannedFolders);
+        Assert.Contains(@"C:\work\场B\nested", plan.ScannedFolders);
+        Assert.Empty(plan.Cards);
+        Assert.Equal(2, plan.UnmountedFiles.Count);
+    }
+
+    [Fact]
     public void ReleaseAllMountsForManualWorkflow_ShouldKeepCardsAndRunOnlyOnce()
     {
         var plan = CutPlan.Create(ProjectId.New());
