@@ -43,9 +43,9 @@ CutLab 采用 **经典 DDD 四层架构**，核心逻辑全部收敛在领域层
 
 | 特征 | CutLab 中的体现 |
 |------|-----------------|
-| **复杂业务规则** | 卡号模板渲染、多种野生命名识别、插卡重编号 |
+| **复杂业务规则** | 卡号模板渲染、多种野生命名识别、插卡后的卡号重排 |
 | **明确领域语言** | 卡号、分镜、原画、缺卡、归档——与制片术语一致 |
-| **状态与一致性** | 批量重命名 + 撤销、归档移动不可部分成功 |
+| **状态与一致性** | 归档复制或移动 + 撤销、批次文件操作不可部分成功 |
 | **可测试性** | 领域层零 IO，规则可单元测试 |
 | **演进空间** | v2 进度追踪、FFmpeg 预览作为新用例接入，不污染领域 |
 
@@ -83,7 +83,7 @@ CutLab 采用 **经典 DDD 四层架构**，核心逻辑全部收敛在领域层
 | 项目管理 | 卡号规则、归档模板、工作根路径 |
 | 镜头注册表 | 卡号序列、缺卡、插卡 |
 | 资产发现 | 扫描文件夹、识别、提议新名 |
-| 文件操作 | 重命名、移动、建目录、撤销 |
+| 文件操作 | 归档复制或移动、建目录、撤销以前留下的批次 |
 | 生产报表 | 卡号清单、缺卡清单、进度（v2） |
 
 ### 2.3 未来可拆分上下文（v2+）
@@ -208,7 +208,7 @@ ProductionAsset (Entity)
 
 #### 聚合 4：`OperationBatch`（操作批次聚合）
 
-**一致性边界**：批量重命名/移动/建目录的可撤销单元。
+**一致性边界**：批量改名、移动、建目录或复制的可撤销单元。软件不再提供即时改名入口，但以前留下的改名批次仍按这套记录撤销。
 
 ```
 OperationBatch (Aggregate Root)
@@ -356,10 +356,9 @@ public sealed record ScanSessionCompleted(
 | `CreateProjectCommand` | 创建 `AnimationProject` 并持久化 |
 | `UpdateProjectSettingsCommand` | 更新命名/归档规则 |
 | `ScanFolderCommand` | 调文件网关扫描 → 构建 `ScanSession` → `RecognitionService` |
-| `ExecuteRenameCommand` | 从 ScanSession 生成 `OperationBatch` → 文件网关执行 → 持久化 |
-| `ExecuteArchiveCommand` | 建目录 / 移动文件 → `OperationBatch` |
-| `UndoLastOperationCommand` | 加载最近 Batch → `Undo()` → 文件网关逆操作 |
-| `InsertCutCommand` (v1.5) | `CutRegistry.InsertCut` + 级联重命名 |
+| `ExecuteArchiveCommand` | 镜头卡项目复制采用文件；旧项目建目录或移动文件 → `OperationBatch` |
+| `UndoLastOperationCommand` | 加载最近 Batch → 核对完成时的大小和修改时间 → 文件网关逆操作 |
+| `InsertCardAfter` | 镜头卡项目在指定卡后插入空卡，只改卡号 |
 
 ### 4.2 Queries（读）
 
@@ -383,8 +382,8 @@ CutLab.Application/
 │   ├── ScanFolder/
 │   └── GetScanPreview/
 ├── Operations/
-│   ├── ExecuteRename/
 │   ├── ExecuteArchive/
+│   ├── ReorderCuts/
 │   └── UndoLastOperation/
 ├── Reporting/
 │   ├── GetMissingCuts/
@@ -484,9 +483,8 @@ View → ViewModel → IMediator / ICommandHandler → Application → Domain
 | `MainWindowViewModel` | 导航、当前项目 |
 | `ProjectSettingsViewModel` | `CreateProject` / `UpdateProjectSettings` |
 | `ScanViewModel` | `ScanFolder` / `GetScanPreview` |
-| `RenameViewModel` | `ExecuteRename` / `UndoLastOperation` |
+| `ArchiveViewModel` | `ExecuteArchive` / `UndoLastOperation` |
 | `GapDetectionViewModel` | `GetMissingCuts` |
-| `ArchiveViewModel` | `ExecuteArchive` |
 
 ### 6.3 UI 模块
 
@@ -577,10 +575,10 @@ Tests                   → 被测项目
 | 2 | `IRecognitionService` + 3 种命名模式 | 单元测试：解析 |
 | 3 | `AnimationProject` 聚合 + JSON 仓储 | 创建/加载项目 |
 | 4 | `ScanSession` + `ScanFolderCommand` | CLI/测试：扫描文件夹 |
-| 5 | `OperationBatch` + `ExecuteRename` + Undo | 测试：改名可回滚 |
+| 5 | `OperationBatch` + 历史改名批次 Undo | 测试：已留下的改名记录可回滚 |
 | 6 | `CutRegistry` + `GetMissingCutsQuery` | 测试：缺卡列表 |
 | 7 | `ExecuteArchiveCommand` | 测试：目录创建 |
-| 8 | Avalonia 壳 + Scan/Rename 界面 | 端到端手动验证 |
+| 8 | Avalonia 壳 + 扫描和镜头卡界面 | 端到端手动验证 |
 
 ---
 

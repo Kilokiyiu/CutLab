@@ -1,10 +1,7 @@
 namespace CutLab.Application;
 
-using CutLab.Application.Operations.BatchAutoNumberUnrecognized;
-using CutLab.Application.Operations.InsertCut;
 using CutLab.Application.Operations.ReorderCuts;
 using CutLab.Application.Operations.ExecuteArchive;
-using CutLab.Application.Operations.ExecuteRename;
 using CutLab.Application.Operations.UndoLastOperation;
 using CutLab.Application.Operations.IncompleteBatch;
 using CutLab.Application.Operations.ListOperationHistory;
@@ -54,9 +51,6 @@ public static class DependencyInjection
         services.AddScoped<SaveCutPlanHandler>();
         services.AddScoped<ApplyScanToCutPlanHandler>();
         services.AddScoped<FollowMovedFilesHandler>();
-        services.AddScoped<ExecuteRenameHandler>();
-        services.AddScoped<InsertCutHandler>();
-        services.AddScoped<BatchAutoNumberUnrecognizedHandler>();
         services.AddScoped<ReorderCutsHandler>();
         services.AddScoped<ExecuteArchiveHandler>();
         services.AddScoped<UndoLastOperationHandler>();

@@ -108,11 +108,7 @@
 
             <MenuItem Header="操作">
 
-                <MenuItem Header="执行重命名" Command="{Binding ExecuteRenameCommand}"/>
-
-                <MenuItem Header="{Binding InsertCutButtonText}" Command="{Binding InsertCutCommand}"/>
-
-                <MenuItem Header="自动编号（未识别）" Command="{Binding BatchAutoNumberCommand}"/>
+                <MenuItem Header="插卡" Command="{Binding InsertCutCommand}"/>
 
                 <Separator/>
 
@@ -177,12 +173,8 @@
 
                     <Button Classes="toolbar-btn" Content="刷新素材" Command="{Binding RefreshFolderAssetsCommand}" IsVisible="{Binding IsFolderProject}"/>
 
-                    <Button Classes="toolbar-btn" Content="重命名" Command="{Binding ExecuteRenameCommand}"/>
-
                     <Button Classes="toolbar-btn" Content="插卡" Command="{Binding InsertCutCommand}"/>
                     <Button Classes="toolbar-btn" Content="新建卡" Command="{Binding AddCutCommand}"/>
-
-                    <Button Classes="toolbar-btn primary" Content="自动编号" Command="{Binding BatchAutoNumberCommand}"/>
 
                     <Border Classes="toolbar-separator"/>
 
@@ -330,7 +322,7 @@
 
                                       IsEnabled="{Binding !IsBusy}"/>
 
-                            <CheckBox Content="仅预览（不执行重命名/归档）"
+                            <CheckBox Content="仅预览（不执行归档）"
 
                                       IsChecked="{Binding DryRunOnly}"/>
 
@@ -477,43 +469,11 @@
 
                             </Grid>
 
-                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-
-                                <TextBlock Grid.Column="0"
-
-                                           Text="类型"
-
-                                           VerticalAlignment="Center"
-
-                                           Opacity="0.75"
-
-                                           FontSize="12"/>
-
-                                <ComboBox Grid.Column="1"
-
-                                          ItemsSource="{Binding AvailableAssetTypes}"
-
-                                          SelectedItem="{Binding InsertAssetType}"/>
-
-                            </Grid>
-
-                            <CheckBox Content="插卡时仅未识别文件"
-
-                                      IsChecked="{Binding InsertUnrecognizedOnly}"/>
-
-                            <Button Classes="toolbar-btn primary"
-
-                                    HorizontalAlignment="Stretch"
-
-                                    Content="自动编号（未识别文件）"
-
-                                    Command="{Binding BatchAutoNumberCommand}"/>
-
                             <Button Classes="toolbar-btn"
 
                                     HorizontalAlignment="Stretch"
 
-                                    Content="{Binding InsertCutButtonText}"
+                                    Content="插卡"
 
                                     Command="{Binding InsertCutCommand}"/>
 

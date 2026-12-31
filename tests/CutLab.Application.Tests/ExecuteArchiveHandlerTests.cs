@@ -1,6 +1,5 @@
 using CutLab.Application.Common;
 using CutLab.Application.Operations.ExecuteArchive;
-using CutLab.Application.Operations.ExecuteRename;
 using CutLab.Application.Projects.CreateProject;
 using CutLab.Application.Scanning.ScanFolder;
 using CutLab.Domain.Projects;
@@ -114,19 +113,6 @@ public class ExecuteArchiveHandlerTests
                 new TemplateNamingService());
 
             var scanResult = await scanHandler.HandleAsync(new ScanFolderCommand(projectId, sourceDir, false));
-
-            var renameHandler = new ExecuteRenameHandler(
-                projectRepository,
-                sessionRepository,
-                batchRepository,
-                fileSystemGateway,
-                unitOfWork);
-            await renameHandler.HandleAsync(new ExecuteRenameCommand(
-                projectId,
-                scanResult.Value!.SessionId,
-                DryRun: false));
-
-            var rescan = await scanHandler.HandleAsync(new ScanFolderCommand(projectId, sourceDir, false));
             var archiveHandler = new ExecuteArchiveHandler(
                 projectRepository,
                 sessionRepository,
@@ -139,7 +125,7 @@ public class ExecuteArchiveHandlerTests
 
             var result = await archiveHandler.HandleAsync(new ExecuteArchiveCommand(
                 projectId,
-                rescan.Value!.SessionId,
+                scanResult.Value!.SessionId,
                 ArchiveExecutionMode.MoveFiles,
                 DryRun: false));
 

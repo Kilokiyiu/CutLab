@@ -45,6 +45,56 @@ public class UndoAndRecoveryTests
     }
 
     [Fact]
+    public async Task Undo_ShouldRestoreFilesFromHistoricalRenameBatch()
+    {
+        var tempDir = CreateTempDir("undo-rename");
+        var sourceFile = Path.Combine(tempDir, "1卡原画.png");
+        var renamedFile = Path.Combine(tempDir, "EP01_S01_C001_原画.png");
+        await File.WriteAllTextAsync(sourceFile, "test");
+
+        try
+        {
+            var projectRepository = new JsonProjectRepository(Path.Combine(tempDir, "store"));
+            var batchRepository = new InMemoryOperationBatchRepository();
+            var projectId = (await new CreateProjectHandler(projectRepository, new JsonUnitOfWork()).HandleAsync(
+                new CreateProjectCommand(
+                    "Undo Rename",
+                    1,
+                    "EP{EP:02}_S{SC:02}_C{CUT:03}_{TYPE}",
+                    "EP{EP:02}/S{SC:02}/C{CUT:03}/{TYPE}",
+                    ["原画"],
+                    tempDir))).Value!;
+
+            File.Move(sourceFile, renamedFile);
+            var info = new FileInfo(renamedFile);
+            var batch = OperationBatch.Create(projectId, BatchOperationType.Rename);
+            var entry = batch.AddEntry(OperationKind.Rename, new FilePath(sourceFile), new FilePath(renamedFile));
+            entry.MarkSuccess();
+            entry.RecordCompletion(info.Length, info.LastWriteTimeUtc.Ticks);
+            Assert.True(batch.Complete().IsSuccess);
+            await batchRepository.SaveAsync(batch);
+
+            var undo = await new UndoLastOperationHandler(
+                batchRepository,
+                new LocalFileSystemGateway(),
+                new JsonUnitOfWork(),
+                projectRepository).HandleAsync(new UndoLastOperationCommand(projectId));
+
+            Assert.True(undo.IsSuccess);
+            Assert.Equal(1, undo.Value!.RecoveredCount);
+            Assert.True(File.Exists(sourceFile));
+            Assert.False(File.Exists(renamedFile));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Undo_ShouldKeepChangedCopyAndNotInflateRecoveredCount()
     {
         var fixture = await CreateArchivedFixtureAsync("undo-changed");

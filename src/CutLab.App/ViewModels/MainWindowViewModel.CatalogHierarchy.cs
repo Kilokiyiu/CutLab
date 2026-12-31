@@ -220,7 +220,7 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// 重命名、重排、自动编号、归档的预览会用只含文件名的行替换列表。
+    /// 卡号重排和归档的预览会用只含文件名的行替换列表。
     /// 这里按路径把原来的卡号、集、场、说明和手动修改标记补回去，避免树形列表把它们当成未识别。
     /// </summary>
     private void ReattachCatalogIdentity(IReadOnlyList<PreviewRowViewModel> previousRows)

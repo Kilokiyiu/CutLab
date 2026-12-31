@@ -10,10 +10,7 @@ using CommunityToolkit.Mvvm.Input;
 using CutLab.App.Services;
 using CutLab.Application.Common;
 using CutLab.Application.Common.Interfaces;
-using CutLab.Application.Operations.BatchAutoNumberUnrecognized;
 using CutLab.Application.Operations.ExecuteArchive;
-using CutLab.Application.Operations.ExecuteRename;
-using CutLab.Application.Operations.InsertCut;
 using CutLab.Application.Operations.ReorderCuts;
 using CutLab.Application.Operations.UndoLastOperation;
 using CutLab.Application.Operations.IncompleteBatch;
@@ -56,7 +53,6 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly IProjectFolderStore? _projectFolderStore;
     private readonly ScanFolderHandler _scanFolderHandler;
     private readonly GetScanPreviewHandler _getScanPreviewHandler;
-    private readonly ExecuteRenameHandler _executeRenameHandler;
     private readonly ExecuteArchiveHandler _executeArchiveHandler;
     private readonly ExportCutListHandler _exportCutListHandler;
     private readonly GetMissingCutsFromSessionHandler _getMissingCutsFromSessionHandler;
@@ -64,8 +60,6 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly UndoLastOperationHandler _undoLastOperationHandler;
     private readonly InspectIncompleteBatchesHandler? _inspectIncompleteBatchesHandler;
     private readonly RecoverIncompleteBatchHandler? _recoverIncompleteBatchHandler;
-    private readonly InsertCutHandler _insertCutHandler;
-    private readonly BatchAutoNumberUnrecognizedHandler _batchAutoNumberHandler;
     private readonly ReorderCutsHandler _reorderCutsHandler;
     private readonly GeneratePreviewVideoHandler _generatePreviewVideoHandler;
     private readonly ExportProgressReportHandler _exportProgressReportHandler;
@@ -101,13 +95,10 @@ public partial class MainWindowViewModel : ViewModelBase
         CreateProjectHandler createProjectHandler,
         ScanFolderHandler scanFolderHandler,
         GetScanPreviewHandler getScanPreviewHandler,
-        ExecuteRenameHandler executeRenameHandler,
         ExecuteArchiveHandler executeArchiveHandler,
         ExportCutListHandler exportCutListHandler,
         GetMissingCutsFromSessionHandler getMissingCutsFromSessionHandler,
         UndoLastOperationHandler undoLastOperationHandler,
-        InsertCutHandler insertCutHandler,
-        BatchAutoNumberUnrecognizedHandler batchAutoNumberHandler,
         ReorderCutsHandler reorderCutsHandler,
         GeneratePreviewVideoHandler generatePreviewVideoHandler,
         ExportProgressReportHandler exportProgressReportHandler,
@@ -147,13 +138,10 @@ public partial class MainWindowViewModel : ViewModelBase
         _projectFolderStore = projectFolderStore;
         _scanFolderHandler = scanFolderHandler;
         _getScanPreviewHandler = getScanPreviewHandler;
-        _executeRenameHandler = executeRenameHandler;
         _executeArchiveHandler = executeArchiveHandler;
         _exportCutListHandler = exportCutListHandler;
         _getMissingCutsFromSessionHandler = getMissingCutsFromSessionHandler;
         _undoLastOperationHandler = undoLastOperationHandler;
-        _insertCutHandler = insertCutHandler;
-        _batchAutoNumberHandler = batchAutoNumberHandler;
         _reorderCutsHandler = reorderCutsHandler;
         _generatePreviewVideoHandler = generatePreviewVideoHandler;
         _exportProgressReportHandler = exportProgressReportHandler;
@@ -204,7 +192,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public string Title { get; } = "CutLab";
 
-    public string Subtitle { get; } = "多项目 · 重命名 · 插卡 · 归档 · 进度台账 · 预览";
+    public string Subtitle { get; } = "多项目 · 插卡 · 归档 · 进度台账 · 预览";
 
     [ObservableProperty]
     private string _sourcePath = string.Empty;
@@ -220,12 +208,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _missingCutTo;
-
-    [ObservableProperty]
-    private AssetType _insertAssetType = AssetType.Keyframe;
-
-    [ObservableProperty]
-    private bool _insertUnrecognizedOnly = true;
 
     [ObservableProperty]
     private string _statusMessage = "请选择文件夹并扫描。";
@@ -640,8 +622,6 @@ public partial class MainWindowViewModel : ViewModelBase
         ReattachCatalogIdentity(catalogBeforePreview);
     }
 
-    public AssetType[] AvailableAssetTypes { get; } = Enum.GetValues<AssetType>();
-
     [RelayCommand(CanExecute = nameof(CanManageProjects))]
     private async Task RefreshProjectsAsync()
     {
@@ -689,7 +669,6 @@ public partial class MainWindowViewModel : ViewModelBase
                 _usingCutPlan = true;
                 OnPropertyChanged(nameof(UsesCutPlanWorkflow));
                 OnPropertyChanged(nameof(UsesLegacyArchiveButtons));
-                OnPropertyChanged(nameof(InsertCutButtonText));
             }
 
             PersistCurrentCatalog();
@@ -881,7 +860,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var hadSession = _currentSessionId is not null;
         InvalidateScanSession();
         StatusMessage = hadSession
-            ? "项目设置已保存。命名和识别规则可能已变化，请重新扫描后再执行重命名或归档。"
+            ? "项目设置已保存。命名和识别规则可能已变化，请重新扫描后再归档。"
             : "项目设置已保存。";
     }
 
@@ -1098,168 +1077,7 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        if (_currentSessionId is null)
-        {
-            return;
-        }
-
-        var operationScene = ResolveOperationScene();
-        if (operationScene is null)
-        {
-            StatusMessage = SceneRequiredMessage;
-            return;
-        }
-
-        var (episode, scene) = operationScene.Value;
-        var sceneLabel = FormatSceneLabel(episode, scene);
-        await RunOperationAsync($"正在{sceneLabel}执行插卡重命名...", async progress =>
-        {
-            var preview = await _insertCutHandler.HandleAsync(new InsertCutCommand(
-                _currentProjectId.Value,
-                _currentSessionId.Value,
-                episode,
-                scene,
-                InsertAfterCut,
-                InsertAssetType,
-                InsertUnrecognizedOnly,
-                DryRun: true,
-                ConflictStrategy: CurrentConflictStrategy));
-
-            if (preview.IsFailure || preview.Value is null)
-            {
-                return preview.Error ?? "插卡预览失败。";
-            }
-
-            ApplyPreviewInventory(preview.Value.PreviewItems);
-
-            if (DryRunOnly)
-            {
-                return $"{sceneLabel}插卡预览：新建 {preview.Value.InsertCutNumber}，后移 {preview.Value.ShiftedCount} 镜，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
-            }
-
-            var insertConfirmed = await _windowService.ConfirmAsync(
-                "确认插卡",
-                $"将在{sceneLabel}新建镜位 {preview.Value.InsertCutNumber}，后移本场 {preview.Value.ShiftedCount} 镜，并重命名 {preview.Value.ReadyCount} 个文件，其他场不受影响，是否继续？");
-            if (!insertConfirmed)
-            {
-                return "已取消插卡。";
-            }
-
-            if (preview.Value.ReadyCount == 0)
-            {
-                var registerOnly = await _insertCutHandler.HandleAsync(
-                    new InsertCutCommand(
-                        _currentProjectId.Value,
-                        _currentSessionId.Value,
-                        episode,
-                        scene,
-                        InsertAfterCut,
-                        InsertAssetType,
-                        InsertUnrecognizedOnly,
-                        DryRun: false,
-                        ConflictStrategy: CurrentConflictStrategy),
-                    progress);
-
-                if (registerOnly.IsFailure || registerOnly.Value is null)
-                {
-                    return registerOnly.Error ?? "插卡失败。";
-                }
-
-                ApplyPreviewInventory(registerOnly.Value.PreviewItems);
-                return $"已新建镜位 {registerOnly.Value.InsertCutNumber}，后续 {registerOnly.Value.ShiftedCount} 镜已后移。请将素材放入源文件夹后重新扫描。";
-            }
-
-            var result = await _insertCutHandler.HandleAsync(
-                new InsertCutCommand(
-                    _currentProjectId.Value,
-                    _currentSessionId.Value,
-                    episode,
-                    scene,
-                    InsertAfterCut,
-                    InsertAssetType,
-                    InsertUnrecognizedOnly,
-                    DryRun: false,
-                    ConflictStrategy: CurrentConflictStrategy),
-                progress);
-
-            if (result.IsFailure || result.Value is null)
-            {
-                return result.Error ?? "插卡重命名失败。";
-            }
-
-            await FollowLatestFileMovesAsync(reverse: false);
-            await RescanAsync();
-            return $"{sceneLabel}插卡 {result.Value.InsertCutNumber} 完成：后移 {result.Value.ShiftedCount} 镜，重命名 {result.Value.RenamedCount} 个文件。";
-        });
-    }
-
-    [RelayCommand(CanExecute = nameof(CanBatchAutoNumber))]
-    private async Task BatchAutoNumberAsync()
-    {
-        if (_currentProjectId is null || _currentSessionId is null)
-        {
-            return;
-        }
-
-        var operationScene = ResolveOperationScene();
-        if (operationScene is null)
-        {
-            StatusMessage = SceneRequiredMessage;
-            return;
-        }
-
-        var (episode, scene) = operationScene.Value;
-        var sceneLabel = FormatSceneLabel(episode, scene);
-        await RunOperationAsync($"正在为{sceneLabel}自动编号重命名...", async progress =>
-        {
-            var preview = await _batchAutoNumberHandler.HandleAsync(new BatchAutoNumberUnrecognizedCommand(
-                _currentProjectId.Value,
-                _currentSessionId.Value,
-                episode,
-                scene,
-                InsertAfterCut,
-                InsertAssetType,
-                DryRun: true,
-                ConflictStrategy: CurrentConflictStrategy));
-
-            if (preview.IsFailure || preview.Value is null)
-            {
-                return preview.Error ?? "自动编号预览失败。";
-            }
-
-            ApplyRenamePlanToRows(preview.Value.Items);
-
-            if (preview.Value.ReadyCount == 0)
-            {
-                return "没有可自动编号的未识别文件。";
-            }
-
-            if (DryRunOnly)
-            {
-                return $"{sceneLabel}自动编号预览：C{preview.Value.StartCutNumber:D3}–C{preview.Value.EndCutNumber:D3}，可重命名 {preview.Value.ReadyCount} 个文件。（仅预览模式）";
-            }
-
-            var result = await _batchAutoNumberHandler.HandleAsync(
-                new BatchAutoNumberUnrecognizedCommand(
-                    _currentProjectId.Value,
-                    _currentSessionId.Value,
-                    episode,
-                    scene,
-                    InsertAfterCut,
-                    InsertAssetType,
-                    DryRun: false,
-                    ConflictStrategy: CurrentConflictStrategy),
-                progress);
-
-            if (result.IsFailure || result.Value is null)
-            {
-                return result.Error ?? "自动编号重命名失败。";
-            }
-
-            await FollowLatestFileMovesAsync(reverse: false);
-            await RescanAsync();
-            return $"{sceneLabel}自动编号完成：C{result.Value.StartCutNumber:D3}–C{result.Value.EndCutNumber:D3}，重命名 {result.Value.RenamedCount} 个文件。";
-        });
+        StatusMessage = "当前项目还没有镜头卡，插卡只改卡号，不会给文件改名。请先打开或迁移成镜头卡项目。";
     }
 
     [RelayCommand(CanExecute = nameof(CanGeneratePreview))]
@@ -1337,74 +1155,6 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusMessage = _versionFilterApplied
             ? $"已筛选版本标签：{VersionTagFilter.Trim()}"
             : "已显示全部文件。";
-    }
-
-    [RelayCommand(CanExecute = nameof(CanExecuteRename))]
-    private async Task ExecuteRenameAsync()
-    {
-        if (_currentProjectId is null || _currentSessionId is null)
-        {
-            return;
-        }
-
-        await RunOperationAsync(DryRunOnly ? "正在预览重命名..." : "正在执行重命名...", async progress =>
-        {
-            var preview = await _executeRenameHandler.HandleAsync(
-                new ExecuteRenameCommand(
-                    _currentProjectId.Value,
-                    _currentSessionId.Value,
-                    DryRun: true,
-                    ConflictStrategy: CurrentConflictStrategy));
-
-            if (preview.IsFailure || preview.Value is null)
-            {
-                return preview.Error ?? "重命名预览失败。";
-            }
-
-            var catalogBeforePreview = PreviewItems.ToList();
-            PreviewItems.Clear();
-            foreach (var item in preview.Value.Items)
-            {
-                PreviewItems.Add(PreviewRowViewModel.FromRename(item));
-            }
-
-            ReattachCatalogIdentity(catalogBeforePreview);
-
-            if (DryRunOnly)
-            {
-                return $"重命名预览：可执行 {preview.Value.ReadyCount}，跳过 {preview.Value.SkippedCount}。（仅预览模式）";
-            }
-
-            if (preview.Value.ReadyCount == 0)
-            {
-                return $"没有可重命名的文件（跳过 {preview.Value.SkippedCount}）。";
-            }
-
-            var confirmed = await _windowService.ConfirmAsync(
-                "确认重命名",
-                $"将重命名 {preview.Value.ReadyCount} 个文件（跳过 {preview.Value.SkippedCount}），是否继续？");
-            if (!confirmed)
-            {
-                return "已取消重命名。";
-            }
-
-            var result = await _executeRenameHandler.HandleAsync(
-                new ExecuteRenameCommand(
-                    _currentProjectId.Value,
-                    _currentSessionId.Value,
-                    DryRun: false,
-                    ConflictStrategy: CurrentConflictStrategy),
-                progress);
-
-            if (result.IsFailure || result.Value is null)
-            {
-                return result.Error ?? "重命名失败。";
-            }
-
-            await FollowLatestFileMovesAsync(reverse: false);
-            await RescanAsync();
-            return $"重命名完成：成功 {result.Value.RenamedCount}，跳过 {result.Value.SkippedCount}。";
-        });
     }
 
     [RelayCommand(CanExecute = nameof(CanExecuteLegacyArchive))]
@@ -2619,8 +2369,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private bool CanExport() => !IsBusy && CanExportReports();
 
-    private bool CanExecuteRename() => !IsBusy && _currentSessionId is not null;
-
     private bool CanExecuteLegacyArchive() => !IsBusy && !_usingCutPlan && _currentSessionId is not null;
 
     private bool CanArchiveCutPlan() => !IsBusy && _usingCutPlan && _currentProjectId is not null;
@@ -2645,9 +2393,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool CanInsertCut() =>
         !IsBusy
         && InsertAfterCut > 0
-        && (_usingCutPlan ? _currentProjectId is not null : _currentSessionId is not null);
-
-    private bool CanBatchAutoNumber() => !IsBusy && _currentSessionId is not null && InsertAfterCut > 0;
+        && _usingCutPlan
+        && _currentProjectId is not null;
 
     private bool CanGeneratePreview() => !IsBusy && _currentSessionId is not null;
 
@@ -2667,7 +2414,6 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportProgressReportCommand.NotifyCanExecuteChanged();
         ExportProjectConfigCommand.NotifyCanExecuteChanged();
         ImportProjectConfigCommand.NotifyCanExecuteChanged();
-        ExecuteRenameCommand.NotifyCanExecuteChanged();
         CreateArchiveDirectoriesCommand.NotifyCanExecuteChanged();
         MoveToArchiveCommand.NotifyCanExecuteChanged();
         ArchiveCutPlanCommand.NotifyCanExecuteChanged();
@@ -2677,7 +2423,6 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportFrameSequencesCommand.NotifyCanExecuteChanged();
         DeleteProjectCommand.NotifyCanExecuteChanged();
         InsertCutCommand.NotifyCanExecuteChanged();
-        BatchAutoNumberCommand.NotifyCanExecuteChanged();
         GeneratePreviewVideoCommand.NotifyCanExecuteChanged();
         ApplyVersionFilterCommand.NotifyCanExecuteChanged();
         RefreshProjectsCommand.NotifyCanExecuteChanged();
@@ -2817,8 +2562,8 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             InvalidateScanSession();
             StatusMessage = IsFolderProject
-                ? "素材目录已改变，请刷新列表后再执行重命名、归档或导出。"
-                : "素材目录已改变，请重新扫描后再执行重命名、归档或导出。";
+                ? "素材目录已改变，请刷新列表后再归档或导出。"
+                : "素材目录已改变，请重新扫描后再归档或导出。";
         }
 
         ScanCommand.NotifyCanExecuteChanged();
@@ -2832,7 +2577,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_currentSessionId is not null && value != _sessionRecursive)
         {
             InvalidateScanSession();
-            StatusMessage = "扫描范围已改变，请重新扫描后再执行重命名、归档或导出。";
+            StatusMessage = "扫描范围已改变，请重新扫描后再归档或导出。";
         }
     }
 

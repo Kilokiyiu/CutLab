@@ -406,7 +406,6 @@ public partial class MainWindowViewModel
         UpdateEditUndoState();
         OnPropertyChanged(nameof(UsesCutPlanWorkflow));
         OnPropertyChanged(nameof(UsesLegacyArchiveButtons));
-        OnPropertyChanged(nameof(InsertCutButtonText));
     }
 
     private static PreviewRowViewModel CreateCardRow(CutCard card, CutMount? mount)
@@ -1400,8 +1399,6 @@ public partial class MainWindowViewModel
     public bool UsesCutPlanWorkflow => _usingCutPlan;
 
     public bool UsesLegacyArchiveButtons => !_usingCutPlan;
-
-    public string InsertCutButtonText => _usingCutPlan ? "插卡" : "插卡重命名";
 
     private async Task InsertCutPlanAsync()
     {
